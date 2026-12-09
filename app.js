@@ -13475,13 +13475,14 @@ async function alignmentPreview(lineNum) {
 //   1  readings, witnesses, translation
 //   2  and the alignment, and every lemma
 //   3  and the alignment, but only the lemmas a person confirmed
+//   4  and each witness's rulings, notes and surface, which are sent with it
 //
 // Version 3 exists because version 2 was unusable: prefill writes a machine
 // lemma onto every word of every section, so the moment the dictionary ran,
 // all ninety marks turned amber at once. A suggestion nobody has confirmed is
 // not sent to eBL either, so it has no business deciding whether a section
 // still matches what was sent.
-const SENT_FINGERPRINT_VERSION = 3;
+const SENT_FINGERPRINT_VERSION = 4;
 
 function sectionContent(lineNum, version) {
   const v = version || SENT_FINGERPRINT_VERSION;
@@ -13493,9 +13494,16 @@ function sectionContent(lineNum, version) {
   }
   const { scoreLines } = buildScore();
   for (const w of (scoreLines[lineNum] || [])) {
-    if (w.type !== 'line') continue;
+    // Version 4: everything a witness sends, not only its line. A ruling, a
+    // note or a surface goes to eBL with the line (ebl-atf.js), so changing one
+    // is a change — 56 A §85 had its ruling put back under §85 and stayed green.
+    if (w.type !== 'line') {
+      if (v >= 4) parts.push('D', w.siglum, String(w.variant || 0), w.type || '', w.content || '', w.rulingType || '');
+      continue;
+    }
     parts.push('W', w.siglum, String(w.sourceLine), w.content || '',
       String(w.variant || 0), (w.continuation || []).join(RS));
+    if (v >= 4) parts.push('S', w.surface || '', 'N', ...(w.notes || []).map(String));
   }
   parts.push('T', translationLines[lineNum] || '');
 
