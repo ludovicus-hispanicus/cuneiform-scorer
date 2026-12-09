@@ -1014,8 +1014,15 @@ const server = http.createServer((req, res) => {
     return /^[^\\/:*?"<>|\r\n]+$/.test(s) && s !== '.' && s !== '..' && !s.includes('..') ? s : null;
   };
 
+  // Linked omens in omens/, the projects' lemmas for the index in lemmas/,
+  // and in links/ which sections each project links to which omen.
+  const SHARED_KIND_DIRS = { omen: 'omens', lemmas: 'lemmas', links: 'links' };
+
   if (req.method === 'GET' && req.url === '/api/shared/config') {
-    reply(200, { path: sharedFolder() });
+    // kinds: what this server keeps in folders of its own. A page newer than
+    // the running server asks before it writes a kind, so one the server does
+    // not know never lands among the tablets (the lemma index did, 9 Dec 2026).
+    reply(200, { path: sharedFolder(), kinds: Object.keys(SHARED_KIND_DIRS) });
     return;
   }
 
@@ -1034,10 +1041,10 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // Two kinds live in the folder: tablets ("text": NAME.txt at the top) and
-  // linked omens ("omen": omens/NAME.json).
-  const sharedPlace = (folder, kind) => (kind === 'omen'
-    ? { dir: path.join(folder, 'omens'), ext: '.json' }
+  // Tablets ("text") are NAME.txt at the top of the folder; every kind in
+  // SHARED_KIND_DIRS is NAME.json in a folder of its own.
+  const sharedPlace = (folder, kind) => (SHARED_KIND_DIRS[kind]
+    ? { dir: path.join(folder, SHARED_KIND_DIRS[kind]), ext: '.json' }
     : { dir: folder, ext: '.txt' });
 
   if (req.method === 'GET' && req.url.startsWith('/api/shared/list')) {

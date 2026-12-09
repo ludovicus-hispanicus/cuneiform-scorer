@@ -5706,6 +5706,39 @@ body.is-moving-witness .score-line-header { transition: outline-color 0.1s; }
    can see is a button that does nothing: the trim asked, the answer never
    came, and the export looked broken. */
 #compose-report { z-index: 1100; }
+/* Index: per omen, its reading words down and its tablets across. */
+.ix-head { display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.4rem; position: sticky; top: 0; background: var(--bg-white); padding: 0.3rem 0; z-index: 2; }
+.ix-head input[type="search"] { flex: 1; min-width: 12rem; padding: 0.3rem 0.5rem; }
+.ix-count { font-size: 0.78rem; color: var(--text-muted); white-space: nowrap; }
+.ix-legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1.4rem; font-size: 0.78rem; margin-bottom: 0.6rem; align-items: baseline; }
+.ix-hint { color: var(--text-muted); }
+.ix-omen { margin: 0 0 1rem; }
+.ix-omen-text { font-size: 0.78rem; color: var(--text-muted); margin: 0 0 0.2rem; }
+.ix-scroll { overflow-x: auto; }
+.ix-table { border-collapse: collapse; font-size: 0.8rem; }
+.ix-table th, .ix-table td { border: 1px solid var(--border-color); padding: 0.2rem 0.45rem; vertical-align: top; }
+.ix-table th { text-align: left; font-weight: 600; white-space: nowrap; }
+.ix-omen-head { min-width: 14rem; }
+.ix-go { font-weight: 700; text-decoration: none; }
+.ix-lines { display: block; font-weight: 400; font-size: 0.7rem; color: var(--text-muted); }
+.ix-lemma { min-width: 14rem; }
+.ix-id { font-weight: 600; }
+.ix-gw { color: var(--text-muted); font-style: italic; }
+.ix-rword { display: block; font-size: 0.72rem; color: var(--text-muted); }
+.ix-none { color: var(--text-muted); font-style: italic; }
+.ix-cell { font-family: "Consolas", "Monaco", monospace; white-space: nowrap; }
+.ix-w { padding: 0 0.2rem; border-radius: 3px; font-family: "Consolas", "Monaco", monospace; }
+.ix-key { padding: 0 0.3rem; border-radius: 3px; }
+.ix-lemma.is-sure, .ix-key.is-sure, .ix-tablet.is-good, .ix-key.is-good, .ix-w.is-signs { background: color-mix(in srgb, #2e8b57 16%, transparent); }
+.ix-w.is-lemma { background: color-mix(in srgb, #2f6fb3 18%, transparent); }
+.ix-lemma.is-open, .ix-key.is-open, .ix-tablet.is-fair, .ix-key.is-fair, .ix-w.is-accepted { background: color-mix(in srgb, #d08c00 22%, transparent); }
+.ix-lemma.is-doubt, .ix-key.is-doubt, .ix-tablet.is-poor, .ix-key.is-poor, .ix-w.is-miss { background: color-mix(in srgb, #b3402f 22%, transparent); }
+.ix-key.is-none { outline: 1px dashed var(--border-color); }
+a.ix-src { color: inherit; text-decoration: none; }
+a.ix-src:hover { text-decoration: underline; }
+.ix-tablet > a.ix-src { color: var(--primary-color, #2f6fb3); }
+.ix-back { position: fixed; right: 1.2rem; bottom: 1.2rem; z-index: 1200; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2); }
+#compose-report.is-wide .compose-report { max-width: min(84rem, 96vw); width: 96%; max-height: 90vh; }
 
 /* What eBL's API returned right after a write. Not the same thing as what its
    cached chapter page is showing. */
@@ -5757,6 +5790,102 @@ body.is-moving-witness .score-line-header { transition: outline-color 0.1s; }
 @keyframes export-status-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
+}
+/* Once a send goes omen by omen, the line opens its counter. */
+.export-status.is-clickable { cursor: pointer; }
+.export-status.is-clickable:hover,
+.export-status.is-clickable:focus-visible { outline: 1px solid currentColor; outline-offset: 1px; }
+
+/* ---- The omen counter ------------------------------------------------------
+   A send of many sections goes one omen at a time and can take hours. The
+   counter sits apart from the export dialog, so it can be watched — and
+   stopped — with the dialog closed. */
+.omen-counter {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 3000;
+  width: min(26rem, calc(100vw - 2rem));
+  max-height: min(32rem, calc(100vh - 2rem));
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 0.9rem;
+  background: var(--bg-white);
+  color: var(--text-dark);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+  font-size: 0.85rem;
+}
+.omen-counter.hidden { display: none; }
+.omen-counter-head { display: flex; align-items: baseline; gap: 0.4rem; }
+.omen-counter-target { color: var(--text-muted); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.omen-counter-close {
+  border: none;
+  background: none;
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+  color: var(--text-muted);
+  padding: 0 0.2rem;
+}
+.omen-counter-now { font-weight: 600; }
+.omen-counter-bar {
+  height: 0.4rem;
+  border-radius: 999px;
+  background: var(--bg-light);
+  overflow: hidden;
+}
+.omen-counter-bar span {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width 0.4s ease;
+}
+.omen-counter-stats { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.omen-counter-eta { font-variant-numeric: tabular-nums; }
+.omen-counter-list {
+  list-style: none;
+  margin: 0;
+  padding: 0.3rem 0;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 3rem;
+  border-top: 1px solid var(--border-color);
+  border-bottom: 1px solid var(--border-color);
+}
+.omen-counter-list li { padding: 0.1rem 0; }
+.omen-counter-list li.is-waiting { color: var(--text-muted); }
+.omen-counter-list li.is-line,
+.omen-counter-list li.is-alignment,
+.omen-counter-list li.is-lemmas { font-weight: 600; }
+.omen-counter-list li.is-done .omen-counter-mark { color: var(--sent-accent, #2f7d4f); }
+.omen-counter-list li.is-partial .omen-counter-mark { color: var(--changed-accent, #9a6b12); }
+.omen-counter-list li.is-failed .omen-counter-mark { color: var(--issue-accent, #b3402f); }
+.omen-counter-mark { display: inline-block; width: 1.2em; }
+.omen-counter-word,
+.omen-counter-time,
+.omen-counter-note { color: var(--text-muted); font-weight: normal; }
+.omen-counter-time { font-variant-numeric: tabular-nums; }
+.omen-counter-actions { display: flex; justify-content: flex-end; }
+/* Styled like the dialog buttons, in the issue colour: it ends a run. */
+.omen-counter-stop {
+  padding: 0.4rem 0.9rem;
+  font-size: 0.85rem;
+  border-radius: 4px;
+  border: 1px solid var(--issue-accent, #b3402f);
+  background: var(--bg-white);
+  color: var(--issue-accent, #b3402f);
+  cursor: pointer;
+}
+.omen-counter-stop:hover:not(:disabled) {
+  background: var(--issue-light, #f9e4e0);
+}
+.omen-counter-stop:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 /* ---- The note markup rules, beside the note --------------------------------
@@ -5843,6 +5972,68 @@ body.is-moving-witness .score-line-header { transition: outline-color 0.1s; }
 .pos-check-item.is-rowok { justify-content: flex-end; }
 
 .pos-check-item.is-dup, .pos-check-item.is-order { background: var(--changed-light, #fbf1dc); border-radius: 4px; padding: 0.3rem 0.4rem; }
+/* Check lemmas: the strongest kinds marked like a shift, the evidence in a quieter voice. */
+/* Check lemmas: each item a small card. The kind sets one tone, used by its
+   label and the bar on the left: red for a lemma on the wrong word, amber for
+   one that does not fit its spelling, blue for one unlike the other lines. */
+.lem-check-item { --lem-tone: #2f6fb3; align-items: flex-start; gap: 0.75rem; padding: 0.45rem 0.5rem 0.45rem 0.65rem;
+  border-left: 3px solid var(--lem-tone); border-radius: 4px; margin: 0.3rem 0; }
+.pos-check-item.lem-check-item + .pos-check-item.lem-check-item { border-top: none; }
+.lem-check-item.is-word, .lem-check-item.is-shift, .lem-check-item.is-gone { --lem-tone: #b3402f; }
+.lem-check-item.is-beyond, .lem-check-item.is-suffix, .lem-check-item.is-case, .lem-check-item.is-unknown { --lem-tone: #b7791f; }
+.lem-check-item.is-ebl { --lem-tone: #7b4bb3; }
+.lem-check-item.is-gone { color: inherit; }
+.lem-card { flex: 1; min-width: 14rem; display: flex; flex-direction: column; gap: 0.2rem; }
+.lem-card-top { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.4rem; }
+.lem-kind { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--lem-tone);
+  background: color-mix(in srgb, var(--lem-tone) 12%, transparent); border-radius: 3px; padding: 0.05rem 0.35rem; }
+.lem-word { font-family: "Consolas", "Monaco", monospace; font-size: 1rem; font-weight: 600; }
+.lem-eq { color: var(--text-muted); }
+.lem-now { font-weight: 600; }
+.lem-id { white-space: nowrap; }
+.lem-gw { font-style: italic; font-weight: 400; color: var(--text-muted); margin-left: 0.25rem; }
+.lem-plus { color: var(--text-muted); margin: 0 0.3rem; }
+.lem-why { font-size: 0.8rem; color: var(--text-muted); }
+.lem-context { font-family: "Consolas", "Monaco", monospace; font-size: 0.78rem; color: var(--text-muted); }
+.lem-context mark { background: color-mix(in srgb, var(--lem-tone) 18%, transparent); color: inherit; border-radius: 2px; padding: 0 0.15rem; }
+.lem-others { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; margin-top: 0.1rem; }
+.lem-others-label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); margin-right: 0.15rem; }
+.lem-chip { font-size: 0.78rem; border: 1px solid var(--border-color); border-radius: 999px; padding: 0.05rem 0.5rem; display: inline-flex; align-items: baseline; gap: 0.35rem; }
+.lem-chip.is-suggested { border-color: #2e8b57; background: color-mix(in srgb, #2e8b57 10%, transparent); }
+.lem-chip.is-current { border-style: dashed; }
+.lem-n { font-weight: 700; font-size: 0.72rem; color: var(--text-muted); }
+.lem-actions { display: flex; flex-direction: column; align-items: stretch; gap: 0.3rem; flex-shrink: 0; }
+.lem-actions .lem-check-use { border: 1px solid #2e8b57; background: color-mix(in srgb, #2e8b57 10%, transparent); color: inherit; border-radius: 4px; cursor: pointer; }
+.lem-actions .lem-check-use .lem-gw { color: inherit; opacity: 0.75; }
+.lem-check-uses { display: inline-block; color: var(--text-muted); font-size: 0.78rem; margin-left: 0.3rem; }
+.lem-check-ebl { font-size: 0.8rem; padding: 0.15rem 0.6rem; }
+/* Check positions: the tablet line, and a shift laid out word against word. */
+.pos-check-show { font-weight: 400; font-size: 0.78rem; margin-left: 0.4rem; color: var(--accent); }
+.pos-check-line { font-size: 0.78rem; color: var(--text-muted); margin: 0 0 0.3rem; display: flex; gap: 0.4rem; align-items: baseline; }
+.pos-check-line code { white-space: normal; }
+.pos-check-line-label, .pos-shift-table th { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); font-weight: 600; }
+.pos-n { display: inline-block; min-width: 1.2em; padding: 0 0.25em; border-radius: 3px; background: color-mix(in srgb, var(--text-muted) 18%, transparent); font-size: 0.72rem; font-weight: 700; text-align: center; }
+.pos-shift-body { flex: 1; min-width: 14rem; display: flex; flex-direction: column; gap: 0.35rem; }
+.pos-shift-actions { display: flex; flex-direction: column; gap: 0.3rem; flex-shrink: 0; }
+.pos-shift-table { border-collapse: collapse; font-size: 0.78rem; display: block; overflow-x: auto; }
+.pos-shift-table th { text-align: left; padding: 0.15rem 0.5rem 0.15rem 0; white-space: nowrap; }
+.pos-shift-table td { padding: 0.15rem 0.45rem; border: 1px solid var(--border-color); white-space: nowrap; font-family: "Consolas", "Monaco", monospace; }
+.pos-shift-table td.pos-shift-word { font-weight: 600; }
+.pos-shift-table td.is-fit { background: color-mix(in srgb, #2e8b57 14%, transparent); }
+.pos-shift-table td.is-miss { background: color-mix(in srgb, #b3402f 14%, transparent); }
+.pos-shift-table td.is-lemma { background: color-mix(in srgb, #2f6fb3 14%, transparent); }
+.pos-lem { display: block; font-family: inherit; font-size: 0.68rem; color: var(--text-muted); }
+.pos-check-lemma { display: block; margin-top: 0.2rem; font-size: 0.78rem; }
+.pos-check-lemma .pos-check-line-label { margin-right: 0.3rem; }
+.pos-shift-table td.is-empty { color: var(--text-muted); font-style: italic; font-family: inherit; }
+.pos-check-hint { font-size: 0.75rem; color: var(--text-muted); }
+.pos-check-row > .pos-shift-table { margin: 0 0 0.35rem; }
+.pos-check-reading > span:last-child { display: flex; flex-wrap: wrap; gap: 0.2rem 0.45rem; font-family: "Consolas", "Monaco", monospace; }
+.pos-rw { white-space: nowrap; padding: 0 0.2rem; border-radius: 3px; }
+.pos-rw.is-boxed { color: var(--text-color, inherit); background: color-mix(in srgb, #2e8b57 12%, transparent); }
+.pos-rw.is-flag { color: var(--text-color, inherit); background: color-mix(in srgb, #b3402f 14%, transparent); }
+.pos-rw.is-free { outline: 1px dashed color-mix(in srgb, var(--text-muted) 60%, transparent); }
+.pos-rw.is-divider { opacity: 0.6; }
 
 /* ---- Join candidates (eBL LineToVec) ------------------------------------
    Two rankings side by side, because they answer differently: plain overlap
@@ -5869,6 +6060,12 @@ body.is-moving-witness .score-line-header { transition: outline-color 0.1s; }
 .score-tools { padding: 0.35rem 0.75rem; border-bottom: 1px solid var(--border-color); background: var(--bg-light); }
 .score-tools.active { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
 .score-tools .tab-header-split { margin-left: 0; margin-right: 0; }
+/* "Go to §": at the right end of the score's tools. */
+.score-goto { margin-left: auto; display: flex; align-items: center; gap: 0.35rem; font-size: 0.85rem; color: var(--text-secondary, inherit); }
+.score-goto input { width: 4.5rem; padding: 0.15rem 0.4rem; border: 1px solid var(--border-color); border-radius: 4px; background: var(--bg-white, #fff); color: inherit; font: inherit; }
+.score-goto input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent); }
+.score-goto input.is-missing { border-color: #c0392b; }
+body.dark-mode .score-goto input { background: var(--bg-light); }
 
 /* ---- Join candidates as a table ----------------------------------------------- */
 .joins-controls { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; padding: 0.5rem 0.9rem 0; font-size: 0.85rem; }

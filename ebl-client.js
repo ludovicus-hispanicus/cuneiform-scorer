@@ -181,7 +181,30 @@
   // stays open. Nothing has been written when a read fails, so the error says so.
   const READ_TIMEOUT_MS = 5 * 60 * 1000;
 
+  // A dropped read is tried again. eBL drops some whole-chapter reads mid-way
+  // (measured 2026-12-08: the same 56A GET failed after 32 s, then came whole
+  // in 27 s), and the browser reports that only as "Failed to fetch". A read
+  // changes nothing, so trying again is always safe — and one send reads the
+  // chapter several times, so a single drop used to stop it. A read that ran
+  // out its five minutes is not retried: that is eBL stalled, not a blip.
+  const READ_RETRY_PAUSES_MS = [5000, 15000];
+
   async function publicGet(path) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await publicGetOnce(path);
+      } catch (err) {
+        const blip = err && err.readOnly && !err.timedOut;
+        if (!blip || attempt >= READ_RETRY_PAUSES_MS.length) {
+          if (err && attempt) err.message += ' (tried ' + (attempt + 1) + ' times)';
+          throw err;
+        }
+        await new Promise((r) => setTimeout(r, READ_RETRY_PAUSES_MS[attempt]));
+      }
+    }
+  }
+
+  async function publicGetOnce(path) {
     let signal;
     try {
       if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) signal = AbortSignal.timeout(READ_TIMEOUT_MS);
@@ -211,6 +234,47 @@
       if (err && (err.name === 'TimeoutError' || err.name === 'AbortError' || err.name === 'TypeError')) throw fail(err);
       throw err;
     }
+  }
+
+  // What eBL's fragments and chapters use for each written form, most used
+  // first: { form: [[lemma id, …], …] }. POST /lemmas/batch, open to anyone,
+  // at most 200 forms a request — sent in smaller pieces, because each answer
+  // carries the whole dictionary entry of every lemma (20 forms ≈ 0.9 MB), of
+  // which only the ids are kept. A read: retried like one.
+  async function lemmaUsage(forms, onProgress) {
+    const out = {};
+    const list = [...new Set((forms || []).filter(Boolean))];
+    const STEP = 25;
+    for (let k = 0; k < list.length; k += STEP) {
+      const part = list.slice(k, k + STEP);
+      if (onProgress) onProgress(k, list.length);
+      let res;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          let signal;
+          try { if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) signal = AbortSignal.timeout(READ_TIMEOUT_MS); } catch (_) { signal = undefined; }
+          const r = await fetch(`${getApiUrl()}/lemmas/batch`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify({ words: part.map((word) => ({ word, isNormalized: false })) }),
+            signal,
+          });
+          if (!r.ok) throw new EblError('POST /lemmas/batch → ' + r.status, r.status, await r.text().catch(() => ''));
+          res = await r.json();
+          break;
+        } catch (err) {
+          const blip = !(err && err.status) || err.status >= 500;
+          if (!blip || attempt >= READ_RETRY_PAUSES_MS.length) throw err;
+          await new Promise((done) => setTimeout(done, READ_RETRY_PAUSES_MS[attempt]));
+        }
+      }
+      for (const row of res || []) {
+        out[row.word] = (row.lemmas || []).map((combo) => (combo || []).map((w) => (w && w._id) || '').filter(Boolean))
+          .filter((ids) => ids.length);
+      }
+    }
+    if (onProgress) onProgress(list.length, list.length);
+    return out;
   }
 
   // How long to wait for eBL before calling it. Generous, because a
@@ -281,12 +345,26 @@
     try { json = text ? JSON.parse(text) : null; } catch (_) { /* not JSON */ }
 
     if (!res.ok) {
-      throw new EblError(
+      const e = new EblError(
         `${method} ${path} → ${res.status}`,
         res.status,
         text,
         json
       );
+      // 502, 503, 504 come from the gateway in front of eBL, not from eBL: it
+      // gave up waiting, and eBL may still be at work. On 8 Dec 56A §38's line
+      // save got a 502 and arrived on eBL minutes later — reported as refused,
+      // so its alignment and lemmas were never sent. Treated as silence, the
+      // save is looked for in the chapter before anything is concluded.
+      if (method !== 'GET' && (res.status === 502 || res.status === 503 || res.status === 504)) {
+        e.message = 'eBL’s gateway answered ' + res.status + ' (' + method + ' ' + path
+          + '). The request was sent; whether eBL applied it is not known from here.';
+        e.transport = true;
+        e.gateway = true;
+        e.method = method;
+        e.path = path;
+      }
+      throw e;
     }
     return json;
   }
@@ -301,6 +379,9 @@
       // Set only when the request never completed, so a caller can tell a
       // refusal (which has a status and a body) from silence.
       this.transport = false;
+      // 409: the save was made against a revision the chapter no longer has —
+      // someone saved in between. eBL wrote nothing.
+      this.conflict = status === 409;
     }
 
     // eBL returns 422 with { description, errors: [{ lineNumber, description }] }
@@ -359,56 +440,137 @@
     return `/texts/${encodeURIComponent(genre)}/${encodeURIComponent(category)}/${encodeURIComponent(index)}/chapters/${encodeURIComponent(stage)}/${encodeURIComponent(name)}`;
   }
 
+  // The whole chapter with every token tree: several MB, a quarter of a
+  // minute or more, and the read eBL drops most often. Kept for anything that
+  // genuinely needs all of it; sends read the outline and the lines they touch.
   async function getChapter(coords) {
     return publicGet(chapterPath(coords));
   }
 
-  async function postManuscripts(coords, manuscripts, uncertainFragments) {
-    return authedRequest('POST', `${chapterPath(coords)}/manuscripts`, {
+  // ---- Light reads (eBL's chapter editor backend, Nov 2026) ----
+  //
+  // The outline: the chapter's fields, its manuscripts (id, siglum, museum
+  // number), one small entry per line ({ index, number, translation,
+  // variants: [{ reconstruction, manuscriptIds }] }) and the chapter's
+  // `revision`. 52 KB in 3 s where the whole chapter is 7 MB in 27.
+  async function getOutline(coords) {
+    return publicGet(`${chapterPath(coords)}/outline`);
+  }
+
+  // The manuscripts in full — colophons, references, old sigla — which the
+  // outline leaves out and a manuscripts save has to carry forward.
+  async function getManuscripts(coords) {
+    return publicGet(`${chapterPath(coords)}/manuscripts`);
+  }
+
+  // One page of lines in edit shape: { total, offset, limit, lines, revision }.
+  // eBL caps a page at 50. With a revision, a chapter that has moved on since
+  // is a 409 rather than lines from a different state.
+  async function getLines(coords, { offset = 0, limit = 50, tokens = false, revision } = {}) {
+    const q = new URLSearchParams({
+      offset: String(offset), limit: String(limit), tokens: tokens ? 'true' : 'false',
+    });
+    if (revision) q.set('revision', revision);
+    return publicGet(`${chapterPath(coords)}/lines?${q}`);
+  }
+
+  // The lines at these positions, as a Map position -> line. Read in runs of
+  // neighbouring positions; with tokens a run is kept short, because a line
+  // with thirty witnesses is a third of a megabyte on its own.
+  async function getLinesAt(coords, positions, { tokens = false, revision, onPage } = {}) {
+    const wanted = [...new Set((positions || []).filter((i) => Number.isInteger(i) && i >= 0))]
+      .sort((a, b) => a - b);
+    const most = tokens ? 5 : 50;
+    const runs = [];
+    for (const i of wanted) {
+      const run = runs[runs.length - 1];
+      if (run && i === run.offset + run.limit && run.limit < most) run.limit++;
+      else runs.push({ offset: i, limit: 1 });
+    }
+    const out = new Map();
+    let seen = revision || null;
+    let done = 0;
+    for (const run of runs) {
+      const page = await getLines(coords, { ...run, tokens, revision: seen || undefined });
+      seen = seen || page.revision;
+      (page.lines || []).forEach((line, k) => out.set(run.offset + k, line));
+      done += run.limit;
+      if (onPage) onPage(done, wanted.length);
+    }
+    return { lines: out, revision: seen };
+  }
+
+  // ---- Saves ----
+  //
+  // Every save can be made at a revision, the one the outline gave. Then eBL
+  // writes only what changed, answers with the small outline carrying the new
+  // revision, and refuses with 409 — writing nothing — if the chapter has
+  // changed since. Without one, eBL takes its old route: it rewrites the whole
+  // chapter and sends all of it back, minutes and megabytes, and a lost reply
+  // cannot be told from a lost request. That is how a trim on 56B (8 Dec)
+  // was reported as never sent when eBL had carried it out.
+  function savePath(path, revision) {
+    if (!revision) return path;
+    return `${path}?${new URLSearchParams({ revision, view: 'outline' })}`;
+  }
+
+  async function postManuscripts(coords, manuscripts, uncertainFragments, opts = {}) {
+    return authedRequest('POST', savePath(`${chapterPath(coords)}/manuscripts`, opts.revision), {
       manuscripts,
       uncertainFragments: uncertainFragments || [],
-    });
+    }, opts);
   }
 
   // POST /import APPENDS — eBL's own import UI says so ("The imported lines are
   // added to the end of the chapter. Existing lines will not change."), and
   // LinesUpdater builds `lines = (*existing, *imported)`. Emptying the chapter
   // first is what turns this into a replace; see deleteAllLines.
-  async function postImport(coords, atfText) {
-    return authedRequest('POST', `${chapterPath(coords)}/import`, { atf: atfText });
+  async function postImport(coords, atfText, opts = {}) {
+    return authedRequest('POST', savePath(`${chapterPath(coords)}/import`, opts.revision),
+      { atf: atfText }, opts);
   }
 
   // The structured lines endpoint. `deleted` holds 0-based positions in the
-  // chapter's current line list.
+  // chapter's current line list; `edited` pairs a position with its new line,
+  // which is what lets eBL carry the line's alignment and lemmas across.
   async function postLines(coords, { newLines = [], deleted = [], edited = [] } = {}, opts = {}) {
-    return authedRequest('POST', `${chapterPath(coords)}/lines`, {
+    return authedRequest('POST', savePath(`${chapterPath(coords)}/lines`, opts.revision), {
       new: newLines,
       deleted,
       edited,
     }, opts);
   }
 
-  // Token alignment: which word of a witness answers to which word of the
-  // reconstruction, and what it reads if it reads something else. This is what
-  // drives eBL's hover, and POST /lines cannot carry it — that sends plain ATF,
-  // so eBL re-parses and keeps alignment only where a token happens to pair.
+  // One line's alignment: { alignment: [ perVariant [ perManuscript
+  //   { alignment: [token], omittedWords: [i] } ] ] } — the line's own slice of
+  // what the whole-chapter endpoint took. `position` is the line's 0-based
+  // place in the chapter, not its number. A revision is required.
   //
-  // The payload is the WHOLE chapter, nested line -> variant -> manuscript, so
-  // it replaces every line's alignment. Anything not being changed has to be
-  // sent back as it stands.
-  async function postAlignment(coords, alignment) {
-    return authedRequest('POST', `${chapterPath(coords)}/alignment`, { alignment });
+  // The whole-chapter alignment and lemmatization endpoints are deliberately
+  // not used any more: they have no revision check, so they could overwrite a
+  // save made in the meantime, and they rewrite every line to change one.
+  async function postLineAlignment(coords, position, variants, revision, opts = {}) {
+    return authedRequest('POST',
+      savePath(`${chapterPath(coords)}/lines/${position}/alignment`, revision),
+      { alignment: variants }, opts);
   }
 
-  // Lemmas for a whole chapter, shaped exactly as eBL's own editor sends them:
-  //   { lemmatization: [ perLine [ perVariant
-  //       { reconstruction: [token], manuscripts: [ [token] ] } ] ] }
-  // where a token is { value } or { value, uniqueLemma: [id] }.
-  //
-  // Like alignment, this replaces the whole chapter, so every line has to be
-  // sent — including the ones carrying no lemma at all.
-  async function postLemmatization(coords, lemmatization) {
-    return authedRequest('POST', `${chapterPath(coords)}/lemmatization`, { lemmatization });
+  // One line's lemmas: { lemmatization: [ perVariant
+  //   { reconstruction: [token], manuscripts: [ [token] ] } ] }, where a token
+  // is { value } or { value, uniqueLemma: [id] }. A revision is required.
+  async function postLineLemmatization(coords, position, variants, revision, opts = {}) {
+    return authedRequest('POST',
+      savePath(`${chapterPath(coords)}/lines/${position}/lemmatization`, revision),
+      { lemmatization: variants }, opts);
+  }
+
+  // Move one line: take it out at `from` and put it in at `to`, both 0-based,
+  // `to` counted in the list without it. The line keeps its alignment and
+  // lemmas. Before Nov 2026 eBL could not reorder at all — a line it did not
+  // hold could only be appended. A revision is required.
+  async function moveLine(coords, from, to, revision, opts = {}) {
+    return authedRequest('POST', savePath(`${chapterPath(coords)}/lines/move`, revision),
+      { from, to }, opts);
   }
 
   // Empty a chapter so a following import replaces rather than appends.
@@ -416,12 +578,12 @@
   // carries those across only when old and new lines are paired inside one
   // update, and after the delete there is nothing left to pair against. eBL
   // does record the deletion in the chapter's changelog.
-  async function deleteAllLines(coords, lineCount) {
-    if (!lineCount) return 0;
-    await postLines(coords, {
+  // Returns what eBL answered: the outline, when a revision was given.
+  async function deleteAllLines(coords, lineCount, opts = {}) {
+    if (!lineCount) return null;
+    return postLines(coords, {
       deleted: Array.from({ length: lineCount }, (_, i) => i),
-    });
-    return lineCount;
+    }, opts);
   }
 
   // ---- Fragmentarium ----
@@ -970,11 +1132,17 @@
 
     // corpus endpoints
     getChapter,
+    getOutline,
+    getManuscripts,
+    getLines,
+    getLinesAt,
+    lemmaUsage,
     postManuscripts,
     postImport,
     postLines,
-    postAlignment,
-    postLemmatization,
+    postLineAlignment,
+    postLineLemmatization,
+    moveLine,
     deleteAllLines,
 
     // fragmentarium

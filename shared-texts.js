@@ -231,6 +231,28 @@
     return h;
   }
 
+  // The kinds kept in a folder of their own, as JSON.
+  const KIND_DIRS = { omen: 'omens', lemmas: 'lemmas', links: 'links' };
+
+  // Server route: a kind the running server does not know would be read from
+  // and written to the tablets at the top of the folder (a server started
+  // before the kind existed put the lemma index there, 9 Dec 2026). Its config
+  // lists the kinds it knows; any other is refused here.
+  let serverKinds = null;
+  async function checkKind(kind) {
+    if (!KIND_DIRS[kind]) return;
+    if (!serverKinds) {
+      serverKinds = call('GET', '/api/shared/config').then((c) => (c && c.kinds) || []);
+      serverKinds.catch(() => { serverKinds = null; });
+    }
+    if (!(await serverKinds).includes(kind)) {
+      const e = new Error('the scorer’s server is older than this page and does not know "' + kind
+        + '" files: restart it (close its window, then npm start) and reload');
+      e.staleServer = true;
+      throw e;
+    }
+  }
+
   const client = {
     route,
     // { path, route, needsPermission }: path is the folder's path (server) or name (browser)
@@ -254,9 +276,14 @@
       if (!h) return false;
       return (await h.requestPermission({ mode: 'readwrite' })) === 'granted';
     },
-    // kind: 'text' (a tablet, NAME.txt) or 'omen' (a linked omen, omens/NAME.json)
+    // kind: 'text' (a tablet, NAME.txt), 'omen' (a linked omen, omens/NAME.json)
+    // 'lemmas' (a project's lemmas for the index, lemmas/NAME.json) or 'links'
+    // (which of a project's sections are linked to which omen, links/NAME.json)
     list: async (kind) => {
-      if ((await route()) === 'server') return call('GET', '/api/shared/list' + (kind === 'omen' ? '?kind=omen' : ''));
+      if ((await route()) === 'server') {
+        await checkKind(kind);
+        return call('GET', '/api/shared/list' + (KIND_DIRS[kind] ? '?kind=' + kind : ''));
+      }
       const h = await readyHandle();
       const { dir, ext } = await place(h, kind, false);
       const files = [];
@@ -271,7 +298,8 @@
     },
     read: async (name, kind) => {
       if ((await route()) === 'server') {
-        try { return await call('GET', '/api/shared/file?name=' + encodeURIComponent(name) + (kind === 'omen' ? '&kind=omen' : '')); }
+        await checkKind(kind);
+        try { return await call('GET', '/api/shared/file?name=' + encodeURIComponent(name) + (KIND_DIRS[kind] ? '&kind=' + kind : '')); }
         catch (e) { if (e.status === 404) return null; throw e; }
       }
       if (!validName(name)) throw new Error('bad name');
@@ -287,7 +315,10 @@
       }
     },
     write: async (name, content, kind) => {
-      if ((await route()) === 'server') return call('POST', '/api/shared/file', { name, content, kind: kind === 'omen' ? 'omen' : 'text' });
+      if ((await route()) === 'server') {
+        await checkKind(kind);
+        return call('POST', '/api/shared/file', { name, content, kind: KIND_DIRS[kind] ? kind : 'text' });
+      }
       if (!validName(name)) throw new Error('bad name');
       const h = await readyHandle();
       const { dir, ext } = await place(h, kind, true);
@@ -298,10 +329,10 @@
       return { name, mtimeMs: (await fh.getFile()).lastModified };
     },
   };
-  // Browser route: the folder a kind lives in (omens/ is made on first write).
+  // Browser route: the folder a kind lives in (made on first write).
   async function place(h, kind, create) {
-    if (kind !== 'omen') return { dir: h, ext: '.txt' };
-    try { return { dir: await h.getDirectoryHandle('omens', { create }), ext: '.json' }; }
+    if (!KIND_DIRS[kind]) return { dir: h, ext: '.txt' };
+    try { return { dir: await h.getDirectoryHandle(KIND_DIRS[kind], { create }), ext: '.json' }; }
     catch (e) { if (e && e.name === 'NotFoundError') return { dir: null, ext: '.json' }; throw e; }
   }
 
@@ -312,10 +343,29 @@
   // each linked project keeps them in step. Section numbers, notes, parallels,
   // which witness lines belong to which variant, alignments and lemmas stay
   // each project's own.
-  //   { id, reconstruction, translation, variants: [{ text, note? }] }
+  //   { id, reconstruction, translation, variants: [{ text, note? }],
+  //     lemmas: { "<reading>": { text, at: { "<position>": { ids, by } } } },
+  //     boxes:  { "<file>|<line>": { vi, text, map: { "<word>": position } } } }
   // Merging is by part: a part changed on one side only is taken; a part both
   // sides changed differently is put to the editor.
+  //
+  // Lemmas and boxes (since 9 Dec 2026) are merged entry by entry — one
+  // reading's lemmas, one witness line's boxes — so an edit to §1's lemmas in
+  // one project and to a box in the other both go through. Each entry carries
+  // the reading text its positions count in, so a project whose reading differs
+  // can carry them over word by word. A record from before then has neither
+  // part; the first sync then takes what either side has.
   const OMEN_PARTS = ['reconstruction', 'translation', 'variants'];
+  const OMEN_MAPS = ['lemmas', 'boxes'];
+  const sortedJson = (v) => (v && typeof v === 'object' && !Array.isArray(v)
+    ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + sortedJson(v[k])).join(',') + '}'
+    : Array.isArray(v) ? '[' + v.map(sortedJson).join(',') + ']' : JSON.stringify(v));
+  const entryKey = (part, e) => (e == null ? null : sortedJson(part === 'lemmas'
+    ? { text: omenText(e.text), at: e.at || {} }
+    : { vi: e.vi || 0, text: omenText(e.text), map: e.map || {} }));
+  const mapKey = (rec, part) => (rec == null ? null
+    : sortedJson(Object.fromEntries(Object.keys(rec[part] || {}).sort()
+      .map((k) => [k, entryKey(part, rec[part][k])]))));
   // An edit box hands back a non-breaking space for a typed one; it is not a
   // difference between two editions, so a record never carries one.
   const plain = (t) => String(t || '').replace(/ /g, ' ');
@@ -323,17 +373,62 @@
   const variantKey = (vs) => JSON.stringify((vs || []).map((v) => [omenText(v.text), plain(v.note)]));
   const partKey = (rec, part) => (rec == null ? null
     : part === 'variants' ? variantKey(rec.variants) : omenText(rec[part]));
-  function omenRecord(id, recon, tr, variants) {
-    return {
+  // extras, from the scorer: { lemmas, boxes } as above. Left out (the manage
+  // page), the record has no such parts and merging leaves them alone.
+  function omenRecord(id, recon, tr, variants, extras) {
+    const rec = {
       id,
       reconstruction: plain(recon),
       translation: plain(tr),
       variants: (variants || []).map((v) => (v.note ? { text: plain(v.text), note: plain(v.note) } : { text: plain(v.text) })),
     };
+    if (extras) for (const p of OMEN_MAPS) rec[p] = JSON.parse(JSON.stringify(extras[p] || {}));
+    return rec;
   }
-  function sameOmen(a, b) { return OMEN_PARTS.every((p) => partKey(a, p) === partKey(b, p)); }
+  // strict (the scorer): a record without lemmas or boxes differs from one
+  // with them, so the first sync after an update writes them. Otherwise (the
+  // manage page, whose records never carry them) only parts both sides carry
+  // are compared.
+  function sameOmen(a, b, strict) {
+    if (!OMEN_PARTS.every((p) => partKey(a, p) === partKey(b, p))) return false;
+    return OMEN_MAPS.every((p) => {
+      const ha = !!(a && p in a), hb = !!(b && p in b);
+      if (!ha && !hb) return true;
+      if (ha !== hb) return !strict;
+      return mapKey(a, p) === mapKey(b, p);
+    });
+  }
+  // Both sides changed one reading's lemmas, or one witness line's boxes,
+  // against the same reading: merged word by word, so a lemma added on one side
+  // and another on the other side are both kept. Null when the same word was
+  // given two different answers, or the two count in different readings.
+  function mergeWords(part, b, m, t) {
+    if (!m || !t) return null;
+    const field = part === 'lemmas' ? 'at' : 'map';
+    if (omenText(m.text) !== omenText(t.text) || (part === 'boxes' && (m.vi || 0) !== (t.vi || 0))) return null;
+    const sameBase = b && omenText(b.text) === omenText(m.text) && (part !== 'boxes' || (b.vi || 0) === (m.vi || 0));
+    const B = sameBase ? (b[field] || {}) : {};
+    const M = m[field] || {}, T = t[field] || {};
+    const out = {};
+    for (const k of new Set([...Object.keys(M), ...Object.keys(T), ...Object.keys(B)])) {
+      const mk = sortedJson(M[k]), tk = sortedJson(T[k]), bk = sortedJson(B[k]);
+      let v;
+      if (mk === tk || tk === bk) v = M[k];
+      else if (mk === bk) v = T[k];
+      // The same lemma, chosen by hand on one side and only suggested on the
+      // other: the hand's choice.
+      else if (part === 'lemmas' && M[k] && T[k] && sortedJson(M[k].ids) === sortedJson(T[k].ids)) {
+        v = M[k].by === 'auto' ? T[k] : M[k];
+      } else return null;
+      if (v !== undefined) out[k] = v;
+    }
+    return { ...JSON.parse(JSON.stringify(m)), [field]: out };
+  }
+
   // { merged, conflicts: [{ part, mine, theirs }] } — merged takes theirs for a
-  // conflict unless resolve(conflict) says 'mine'.
+  // conflict unless resolve(conflict) says 'mine'. A lemma or box conflict's
+  // part is 'lemmas:<reading>' or 'boxes:<file>|<line>'; mine and theirs are
+  // the entries, or null where a side has none.
   function mergeOmen(base, mine, theirs, resolve) {
     const merged = { id: (theirs && theirs.id) || (mine && mine.id) };
     const conflicts = [];
@@ -349,11 +444,37 @@
       }
       merged[p] = p === 'variants' ? JSON.parse(JSON.stringify(take.variants || [])) : (take[p] || '');
     }
+    for (const p of OMEN_MAPS) {
+      const M = mine && mine[p], T = theirs && theirs[p];
+      if (!M && !T) continue;
+      // A base from before the part existed knows nothing: each entry then
+      // counts as new on whichever side has it.
+      const B = (base && base[p]) || {};
+      const out = {};
+      for (const k of new Set([...Object.keys(M || {}), ...Object.keys(T || {}), ...Object.keys(B)])) {
+        // A side without the part at all (an older scorer) keeps the other's.
+        const m = M ? entryKey(p, M[k]) : entryKey(p, B[k]);
+        const t = T ? entryKey(p, T[k]) : entryKey(p, B[k]);
+        const b = entryKey(p, B[k]);
+        let take;
+        let words;
+        if (m === t || t === b) take = M ? M[k] : B[k];
+        else if (m === b) take = T ? T[k] : B[k];
+        else if ((words = mergeWords(p, B[k], M ? M[k] : B[k], T ? T[k] : B[k]))) take = words;
+        else {
+          const c = { part: p + ':' + k, mine: M ? (M[k] || null) : null, theirs: T ? (T[k] || null) : null };
+          conflicts.push(c);
+          take = resolve && resolve(c) === 'mine' ? c.mine : c.theirs;
+        }
+        if (take != null) out[k] = JSON.parse(JSON.stringify(take));
+      }
+      merged[p] = out;
+    }
     return { merged, conflicts };
   }
 
   const api = { parse, strip, reattach, merge3, differences, witnessChanges, normalise, same, client,
-    omenRecord, sameOmen, mergeOmen, OMEN_PARTS };
+    omenRecord, sameOmen, mergeOmen, OMEN_PARTS, OMEN_MAPS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) root.SharedTexts = api;
 })(typeof window !== 'undefined' ? window : null);

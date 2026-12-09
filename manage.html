@@ -544,7 +544,8 @@
       <div id="shared-report" class="ebl-hint" style="margin-top:0.6rem;"></div>
 
       <h3 style="margin-top:1.4rem;">Linked omens</h3>
-      <p>A linked omen keeps its reconstruction, translation and variants the same in every project linked to it.
+      <p>A linked omen keeps its reconstruction, translation and variants the same in every project linked to it,
+        and with them the lemmas of each reading and the alignment boxes of each tablet line.
         Its section number, notes, parallels, and which tablets attest which variant stay each project's own.</p>
       <div class="actions">
         <label for="omen-link-sec">Link §</label>
@@ -1540,13 +1541,15 @@
       document.getElementById('ebl-ms-send-btn').disabled = true;
       try {
         const target = eblTargetFromForm();
-        const chapter = await EblClient.getChapter(target);
+        // The manuscripts on their own: a second, where the whole chapter is
+        // megabytes and half a minute.
+        const held = await EblClient.getManuscripts(target);
         const sending = EblClient.toEblManuscripts(manuscriptsMeta);
-        msPlan = EblClient.compareManuscripts(chapter.manuscripts || [], sending);
+        msPlan = EblClient.compareManuscripts(held || [], sending);
         msProblems = EblClient.validateManuscripts(manuscriptsMeta);
-        msKept = EblClient.wouldErase(sending, chapter.manuscripts || []);
+        msKept = EblClient.wouldErase(sending, held || []);
         msClashes = EblClient.duplicateSigla(manuscriptsMeta);
-        msRenamed = EblClient.renamedSigla(chapter.manuscripts || [], sending);
+        msRenamed = EblClient.renamedSigla(held || [], sending);
         renderManuscriptPlan(msPlan, msProblems);
       } catch (err) {
         el.textContent = 'Could not read the chapter: ' + (err && err.message || err);
@@ -1578,10 +1581,14 @@
         // holds that this project does not: a blank colophon here means nothing
         // to say, not make it empty.
         const target = eblTargetFromForm();
-        const chapter = await EblClient.getChapter(target);
+        // Saved at the chapter's revision: eBL writes only the manuscripts and
+        // answers with the small outline, and refuses if the chapter changed
+        // since it was read rather than overwrite what someone else saved.
+        const outline = await EblClient.getOutline(target);
+        const held = await EblClient.getManuscripts(target);
         const sending = EblClient.preserveFromChapter(
-          EblClient.toEblManuscripts(manuscriptsMeta), chapter.manuscripts || []);
-        await EblClient.postManuscripts(target, sending, []);
+          EblClient.toEblManuscripts(manuscriptsMeta), held || []);
+        await EblClient.postManuscripts(target, sending, [], { revision: outline.revision });
         el.textContent = 'Registered. Reload the chapter page on eBL to see it.';
         msPlan = null;
       } catch (err) {
@@ -1602,8 +1609,8 @@
       const btn = document.getElementById('ebl-ms-adopt-btn');
       btn.disabled = true;
       try {
-        const chapter = await EblClient.getChapter(eblTargetFromForm());
-        manuscriptsMeta = EblClient.adoptChapterIds(manuscriptsMeta, chapter.manuscripts || []);
+        const held = await EblClient.getManuscripts(eblTargetFromForm());
+        manuscriptsMeta = EblClient.adoptChapterIds(manuscriptsMeta, held || []);
         await FileSystem.writeManuscriptsMeta(dirHandle, manuscriptsMeta);
         await checkManuscriptsAgainstEbl();
       } catch (err) {
@@ -1786,7 +1793,7 @@
         return;
       }
       try {
-        const chapter = await EblClient.getChapter(coords);
+        const chapter = await EblClient.getOutline(coords);
         const msCount = (chapter.manuscripts || []).length;
         const lineCount = (chapter.lines || []).length;
         status.textContent = `Found: "${chapter.name || coords.name}" · ${msCount} manuscript(s) · ${lineCount} line(s) currently in chapter.`;
@@ -1818,8 +1825,7 @@
         if (coords) {
           status.textContent = 'Fetching target chapter…';
           try {
-            const chapter = await EblClient.getChapter(coords);
-            chapterMss = chapter.manuscripts || [];
+            chapterMss = await EblClient.getManuscripts(coords) || [];
           } catch (err) {
             if (err.status !== 404) summary.errors.push('Chapter fetch failed: ' + err.message);
             // 404 just means the shell doesn't exist yet — fall through to fragments

@@ -10,6 +10,7 @@
   <!-- File System API -->
   <script src="file-system.js"></script>
   <script src="shared-texts.js"></script>
+  <script src="lemma-check.js"></script>
   <!-- eBL API client + ATF compiler -->
   <script src="ebl-client.js"></script>
   <script src="ebl-fetch.js"></script>
@@ -146,8 +147,14 @@
             <button id="glossary-btn" class="tab-header-btn" title="The readings this project has settled for itself, ahead of the general dictionary. Alt+Shift+D.">Dictionary</button>
             <button id="position-mode-btn" class="tab-header-btn" title="Show each reading as numbered positions and align the witnesses to them. Alt+Shift+P for the whole project, Alt+P for the omen under the cursor.">Positions</button>
             <button id="check-positions-btn" class="tab-header-btn" title="Find aligned rows whose boxes have drifted from the words they were set for — after a reading was edited or a witness moved — and slide them back.">Check positions</button>
+            <button id="check-lemmas-btn" class="tab-header-btn" title="Find lemmas that do not belong to their word: chosen for a word that has since changed, shifted onto the next word, an ending the spelling does not have, or unlike every other occurrence of the word in the projects of the shared folder.">Check lemmas</button>
+            <button id="lemma-index-btn" class="tab-header-btn" title="Every omen as a table: its tablets across, its reading words down by lemma and meaning, and in each cell the word the tablet links there — coloured by how sure the lemma is and how well the word fits.">Index</button>
             <button id="compose-all-btn" class="tab-header-btn" title="Compose every reading in the project from its witnesses. Overwrites what is there — never runs on its own.">Compose all</button>
           </span>
+          <form id="score-goto" class="score-goto" autocomplete="off" title="Go to an omen: its number, or a variant such as 88b. Enter goes there; Alt+G puts the cursor here.">
+            <label for="score-goto-input">Go to §</label>
+            <input id="score-goto-input" type="text" inputmode="text" spellcheck="false" placeholder="88b" size="5">
+          </form>
         </div>
         <div id="score" class="score tab-content active" data-tab="score"></div>
         <div id="colophons" class="score tab-content" data-tab="colophons"></div>
@@ -481,6 +488,16 @@
             <span class="export-mode-hint" id="export-validate-hint">Check the ATF. Nothing is sent to eBL.</span>
           </label>
           <label class="export-mode">
+            <input type="radio" name="export-mode" value="all">
+            <span class="export-mode-name">Send everything</span>
+            <span class="export-mode-hint">Every section &mdash; the witnesses, the reconstruction and its variants, the translation &mdash; then the alignment, then the lemmas. One press. Each line is rewritten where it stands, so nothing on eBL is deleted or moved.</span>
+          </label>
+          <label class="export-mode">
+            <input type="radio" name="export-mode" value="changed">
+            <span class="export-mode-name">Send what changed</span>
+            <span class="export-mode-hint">The same as Send everything, but only for the sections edited since they were last sent &mdash; the amber mark &mdash; and those never sent from here.</span>
+          </label>
+          <label class="export-mode">
             <input type="radio" name="export-mode" value="replace">
             <span class="export-mode-name">Replace all lines</span>
             <span class="export-mode-hint">Delete every existing line, then import these. Lemmatization and alignment on the old lines are lost.</span>
@@ -501,18 +518,28 @@
             <span class="export-mode-hint">The dictionary word behind each word of the reading. Witness words take the lemma of whatever they are aligned to, so align a section first and they come with it.</span>
           </label>
           <label class="export-mode">
+            <input type="radio" name="export-mode" value="annot">
+            <span class="export-mode-name">Alignment and lemmas for a range</span>
+            <span class="export-mode-hint">For &sect;a to &sect;b only: the alignment, then the lemmas, one line at a time and only where they differ from eBL. The lines themselves are not sent &mdash; for lines that are on eBL already but lost their alignment and lemmas.</span>
+          </label>
+          <label class="export-mode">
             <input type="radio" name="export-mode" value="range">
             <span class="export-mode-name">Update a range of lines</span>
             <span class="export-mode-hint">Replace every &sect; from one to another, in a single request. Lines outside the range keep their lemmatization and alignment.</span>
           </label>
           <label class="export-mode">
+            <input type="radio" name="export-mode" value="order">
+            <span class="export-mode-name">Put the lines in order</span>
+            <span class="export-mode-hint">Move every line eBL holds out of order to its place, one move at a time. Nothing is deleted or sent again, and each line keeps its lemmas and alignment.</span>
+          </label>
+          <label class="export-mode">
             <input type="radio" name="export-mode" value="trim">
             <span class="export-mode-name">Remove lines from the end</span>
-            <span class="export-mode-hint">Delete a run of lines from a chosen position down to the last one. Only ever a tail, never a gap in the middle &mdash; so the positions left behind cannot shift under you. Use it to cut off strays that were appended out of order, then send those sections again.</span>
+            <span class="export-mode-hint">Delete a run of lines from a chosen &sect; down to the last line on eBL. Only ever a tail, never a gap in the middle &mdash; so the lines left behind cannot shift under you. Use it to cut off strays that were appended out of order, then send those sections again.</span>
           </label>
           <div class="export-line-picker hidden" id="export-trim-picker">
-            <label for="export-trim-from">From position</label>
-            <input type="number" id="export-trim-from" min="1" step="1" placeholder="44">
+            <label for="export-trim-from">From &sect;</label>
+            <input type="text" id="export-trim-from" size="6" placeholder="44" autocomplete="off">
             <span class="export-trim-note" id="export-trim-note"></span>
           </div>
           <div class="export-line-picker hidden" id="export-line-picker">
@@ -560,6 +587,9 @@
           </div>
           <div class="export-step" data-step="lemmas">
             <span class="step-icon">&middot;</span> Send the lemmas again
+          </div>
+          <div class="export-step" data-step="order">
+            <span class="step-icon">&middot;</span> Move the lines into order
           </div>
           <div class="export-step" data-step="import">
             <span class="step-icon">·</span> Import lines
