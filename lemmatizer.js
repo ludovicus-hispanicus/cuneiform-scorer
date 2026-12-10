@@ -122,6 +122,27 @@
     return s;
   }
 
+  // For each piece of the key oraccKey(raw, false) makes, whether it is part of
+  // the word itself: a logogram (written in capitals) or a number in one. What
+  // is not — a lowercase complement or ending, and the plural markers MEŠ, ME,
+  // HI.A and DIDLI — may be trimmed off. null when the pieces cannot be lined
+  // up with the key, and then nothing is held back.
+  const PLURAL_MARKS = new Set(['meš', 'me', 'didli']);
+  const BARE_CLASSIFIERS = new Set(['še', 'giš', 'u2', 'na4', 'kuš', 'dug', 'tug2', 'urudu', 'zabar', 'sig2']);
+  function fixedPieces(raw, count) {
+    let s = stripMarks(raw).replace(/{[^}]*}/g, '').replace(/@[a-z0-9]+/gi, '');
+    const pieces = s.replace(/[.]/g, '-').split('-').filter(Boolean);
+    if (pieces.length !== count) return null;
+    const low = pieces.map((p) => deSubscript(p).toLowerCase());
+    return pieces.map((p, i) => {
+      if (PLURAL_MARKS.has(low[i])) return false;
+      if (low[i] === 'hi' && low[i + 1] === 'a') return false;
+      if (low[i] === 'a' && low[i - 1] === 'hi') return false;
+      if (/^[0-9]+$/.test(low[i])) return pieces.some((q) => q !== q.toLowerCase());
+      return p !== p.toLowerCase();
+    });
+  }
+
   // eBL capitalises a proper noun and lowercases everything else, so Ea I is a
   // god and ina I is a preposition. A running text is mostly not names, so
   // within one rung the common words come first — the name is still there,
@@ -624,6 +645,22 @@
 
     const trims = [];
     const parts = plain ? plain.split('-') : [];
+    // Which pieces belong to the word itself. A logogram compound is one word
+    // however it is joined: ŠU-BI-AŠ-AM₃ is not ŠU with three signs after it,
+    // and cutting it down answered šu'u, "chick-pea", as AN.GE₆ answered ana and
+    // MU.NI muk. So a trim may only take off what is written onto a word: a
+    // lowercase complement or ending (IGI-ir, GAR-MEŠ-šu₂) or a plural marker.
+    // Two things may still come off a logogram: its repeat, since MU₂.MU₂ is
+    // MU₂ said twice; and a classifier at the front written without braces,
+    // since ŠE.GIŠ.I₃ is sesame, keyed as giš-i3.
+    const fixed = fixedPieces(raw, parts.length);
+    const loose = (from, to) => {
+      if (!fixed || fixed.slice(from, to).every((f) => !f)) return true;
+      const kept = parts.slice(0, from).concat(parts.slice(to));
+      const dropped = parts.slice(from, to);
+      if (kept.join('-') === dropped.join('-')) return true;
+      return from === 0 && to === 1 && kept.length >= 2 && BARE_CLASSIFIERS.has(dropped[0]);
+    };
     // Trimmed a piece at a time, and the smallest trim wins. A phonetic
     // complement trails (IGI-ir is IGI) and a classifier leads (ŠE.GIŠ.I₃ is
     // found under giš-i3), so both ends are tried at each width before either
@@ -631,9 +668,11 @@
     // word entirely, before it ever reaches sesame.
     for (let cut = 1; cut < parts.length; cut++) {
       const head = parts.slice(0, parts.length - cut).join('-');
-      if (head) trims.push([head, 'without ' + parts.slice(parts.length - cut).join('-')]);
+      if (head && loose(parts.length - cut, parts.length)) {
+        trims.push([head, 'without ' + parts.slice(parts.length - cut).join('-')]);
+      }
       const tail = parts.slice(cut).join('-');
-      if (tail) trims.push([tail, 'without ' + parts.slice(0, cut).join('-')]);
+      if (tail && loose(0, cut)) trims.push([tail, 'without ' + parts.slice(0, cut).join('-')]);
     }
     // A syllabic spelling joined up: šum-ma as šumma.
     if (parts.length > 1) trims.push([parts.join(''), 'syllables joined']);

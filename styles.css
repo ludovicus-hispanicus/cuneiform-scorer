@@ -6087,3 +6087,17 @@ body.dark-mode .score-goto input { background: var(--bg-light); }
 .joins-site { color: var(--text-muted); font-size: 0.78rem; margin-left: 0.3rem; }
 .joins-pending { color: var(--text-muted); }
 .joins-controls select { padding: 0.12rem 0.3rem; }
+
+/* Check eBL: one row per section that differs. */
+table.ebl-check { border-collapse: collapse; width: 100%; margin: 0.6rem 0; font-size: 0.9rem; }
+table.ebl-check th, table.ebl-check td { border-bottom: 1px solid #e3e3e3; padding: 0.3rem 0.5rem; text-align: left; vertical-align: top; }
+table.ebl-check th { background: #f6f6f6; font-weight: 600; }
+table.ebl-check td:first-child { white-space: nowrap; }
+table.ebl-check td > div + div { margin-top: 0.2rem; }
+.ebl-check-mark { white-space: nowrap; }
+.ebl-check-mark.is-sent { color: #b42318; font-weight: 600; }
+.ebl-check-mark.is-changed { color: #9a6700; }
+.ebl-check-mark.is-never { color: #666; }
+.ebl-check-range { display: flex; gap: 0.8rem; align-items: center; flex-wrap: wrap; margin: 0.6rem 0; }
+.ebl-check-range input { font: inherit; padding: 0.15rem 0.3rem; }
+.ebl-check-range-hint { color: #666; font-size: 0.9em; }

@@ -150,6 +150,12 @@
     .chip.k-warning { background: var(--changed-light); color: var(--changed-accent); }
     .chip.k-notice  { background: var(--notice-light);  color: var(--notice-accent); }
     .chip.k-ok      { background: var(--sent-light);    color: var(--sent-accent); }
+    .chip.k-audit   { background: #e8eefc; color: #2f4f9a; }
+    details.report.k-audit { border-left-color: #2f4f9a; }
+    .full-report table.ebl-check { border-collapse: collapse; width: 100%; font-size: 0.9em; }
+    .full-report table.ebl-check th, .full-report table.ebl-check td { border-bottom: 1px solid #e3e3e3; padding: 0.25rem 0.5rem; text-align: left; vertical-align: top; }
+    .full-report .ebl-check-mark.is-sent { color: #b42318; font-weight: 600; }
+    .full-report .ebl-check-mark.is-changed { color: #9a6700; }
     .r-date { color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
     .r-who { color: var(--muted); font-size: 0.8rem; white-space: nowrap; max-width: 12rem; overflow: hidden; text-overflow: ellipsis; }
     .r-by { font-size: 0.83rem; color: var(--muted); margin-bottom: 0.4rem; }
@@ -330,7 +336,7 @@
         .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
 
-    const KIND_WORD = { error: 'Error', warning: 'Warning', notice: 'Check', ok: 'OK' };
+    const KIND_WORD = { error: 'Error', warning: 'Warning', notice: 'Check', ok: 'OK', audit: 'eBL check' };
     const KIND_HELP = {
       error: 'Nothing of this send reached eBL. Repair the cause and send again, or do it'
         + ' on eBL by hand — then tick the box.',
@@ -340,6 +346,9 @@
         + ' eBL — a repeated quotation goes unaligned, a witness under another reading'
         + ' keeps its old pairing. When they have been checked, tick the box.',
       ok: '',
+      audit: 'What eBL held when Check eBL ran, against this project: the sections listed'
+        + ' differ. Send them, then run the check again; a check of the whole chapter closes'
+        + ' the earlier ones. Or tick the box.',
     };
 
     // ---- Load -------------------------------------------------------------

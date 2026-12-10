@@ -182,6 +182,11 @@ function syncReconstructedToYjs(lineNum, text) {
 let exportStatusTimer = null;
 let exportStatusStarted = 0;
 
+// One send at a time. Two at once each read the chapter at a revision the
+// other then moves, and the dialog, reopened, used to show a fresh form over
+// the one still running — which is how a second send got started by mistake.
+let exportRunning = false;
+
 function exportStatus(text, state) {
   const box = document.getElementById('export-status');
   const out = document.getElementById('export-status-text');
@@ -6441,7 +6446,9 @@ async function loadScoreData() {
         projectGlossary = data.glossary;
         applyProjectGlossary();
       }
-      migrateSentMarks();
+      // Not here: the send marks are brought forward in init(), once the
+      // tablets are loaded. Run now, every section reads as having no
+      // witnesses, nothing matches, and every mark is stamped as edited.
       updateReportsBadge();
       console.log('Loaded score-data.json');
     }
@@ -10368,6 +10375,11 @@ function omenExtras(sec, scoreLines) {
       if (e && Array.isArray(e.ids) && e.ids.length) {
         at[pos] = { ids: e.ids.slice(), by: e.by || 'hand' };
         if (e.word != null) at[pos].word = e.word;
+      } else if (lemmaClearedAt(sec, vi, pos)) {
+        // A lemma taken off on purpose travels too, so the other project
+        // clears it on eBL as well.
+        at[pos] = { ids: [], by: 'hand', none: true };
+        if (e.word != null) at[pos].word = e.word;
       }
     }
     if (Object.keys(at).length) lemmas[vi] = { text: readings[vi].text || '', at };
@@ -10998,6 +11010,11 @@ async function init() {
 
   // Load manuscripts from local folder
   await loadManuscripts();
+
+  // The send marks compare what a section holds now with what it held when
+  // it was sent, tablets included — so only now that the tablets are here.
+  const brought = migrateSentMarks();
+  if (brought.restored || brought.repaired) renderScoreInBackground();
 
   // Sync loaded manuscripts to Y.js
   for (const id of Object.keys(manuscripts)) {
@@ -11754,6 +11771,15 @@ function syncExportSteps() {
 }
 
 async function openExportModal() {
+  // A send still running is shown as it is, not replaced by a fresh form.
+  if (exportRunning === 'omen') {
+    alert('A section is being sent from its export icon. Open the dialog again when it has finished.');
+    return;
+  }
+  if (exportRunning) {
+    exportModal.classList.remove('hidden');
+    return;
+  }
   // Compiled fresh every time the dialog opens: there is no editable copy
   // to drift from the score any more, so this is always current.
   try {
@@ -12615,7 +12641,7 @@ function showComposeReport(title, blocks, saveName) {
   const ixBack = document.getElementById('ix-back');
   if (ixBack) ixBack.remove();
   // The checks lay words out side by side in tables: they get the width.
-  composeReportEl.classList.toggle('is-wide', saveName === 'positions-check' || saveName === 'lemmas-check' || saveName === 'word-index');
+  composeReportEl.classList.toggle('is-wide', saveName === 'positions-check' || saveName === 'lemmas-check' || saveName === 'word-index' || saveName === 'ebl-check');
   composeReportBody.innerHTML = blocks.join('');
   lastComposeReport = { title, html: blocks.join(''), name: saveName || 'compose-report' };
   composeReportFoot.innerHTML = '<button type="button" id="report-copy">Copy</button>'
@@ -13629,7 +13655,7 @@ function refreshSentMark(lineNum) {
 // when it was last looked at and has not changed since. One that was already
 // amber stays amber. Either way it is stamped, so this runs once.
 function migrateSentMarks() {
-  let restored = 0, kept = 0;
+  let restored = 0, kept = 0, repaired = 0;
   // The revision marks live under the same fingerprint, so they come forward
   // by the same rule.
   for (const ledger of [exportedSections, revisedSections])
@@ -13637,7 +13663,26 @@ function migrateSentMarks() {
     const rec = ledger[key];
     if (!rec) continue;
     const was = rec.v || 1;
-    if (was >= SENT_FINGERPRINT_VERSION) continue;
+    if (was >= SENT_FINGERPRINT_VERSION) {
+      // A mark stamped current that still holds an older fingerprint. That is
+      // what this did when it ran before the tablets were loaded (10 Dec
+      // 2026): nothing matched, so every mark was stamped as edited and kept
+      // its old print, and the whole project went amber. A print of the
+      // current definition is never equal to an older one's, so a match under
+      // an older definition can only be such a mark: brought forward now.
+      const n = Number(key);
+      if (!Number.isFinite(n) || !rec.fingerprint) continue;
+      const now = fingerprint(sectionContent(n));
+      if (rec.fingerprint === now) continue;
+      for (let old = SENT_FINGERPRINT_VERSION - 1; old >= 1; old--) {
+        if (rec.fingerprint === fingerprint(sectionContent(n, old))) {
+          rec.fingerprint = now;
+          repaired++;
+          break;
+        }
+      }
+      continue;
+    }
     const lineNum = Number(key);
     if (!Number.isFinite(lineNum)) { rec.v = SENT_FINGERPRINT_VERSION; continue; }
     if (rec.fingerprint === fingerprint(sectionContent(lineNum, was))) {
@@ -13648,11 +13693,12 @@ function migrateSentMarks() {
     }
     rec.v = SENT_FINGERPRINT_VERSION;
   }
-  if (restored || kept) {
+  if (restored || kept || repaired) {
     console.log('sent marks brought forward: ' + restored + ' still current, '
-      + kept + ' already edited');
+      + kept + ' already edited' + (repaired ? ', ' + repaired + ' repaired' : ''));
   }
-  return { restored, kept };
+  if (repaired) { markUnsaved(); scheduleScoreDataSave(); }
+  return { restored, kept, repaired };
 }
 
 function markSent(lineNum, parts) {
@@ -13866,16 +13912,41 @@ function lemmaEntryAt(lineNum, vi, pos) {
   return ids.length ? { ids: ids.slice(), by: held.by === 'auto' ? 'auto' : 'hand' } : null;
 }
 
+// A lemma taken off by hand (setLemmasAt, opts.none): the send clears what eBL
+// holds on this word.
+function lemmaClearedAt(lineNum, vi, pos) {
+  const held = ((lemmaChoices[lineNum] || {})[vi] || {})[pos];
+  return !!(held && !Array.isArray(held) && held.none && held.by !== 'auto'
+    && !(Array.isArray(held.ids) && held.ids.length));
+}
+
 function lemmasAt(lineNum, vi, pos) {
   const e = lemmaEntryAt(lineNum, vi, pos);
   return e ? e.ids : [];
 }
 
-function setLemmasAt(lineNum, vi, pos, ids, by) {
+// opts.none: the lemma was taken off by hand, on purpose. Deleting the entry
+// would say "never lemmatized here", and a send leaves whatever eBL holds on a
+// word nobody here has lemmatized — so ŠU-BI-AŠ-AM₃ kept the šu'u eBL had been
+// sent before. Kept instead as an entry with no lemma, which every reader of a
+// lemma takes for none (lemmaEntryAt) and the send takes for "clear it".
+// Only where there was a lemma to take off: an empty word stays empty.
+function setLemmasAt(lineNum, vi, pos, ids, by, opts) {
   if (typeof refreshSentMark === 'function') refreshSentMark(lineNum);
   const slot = lemmaSlot(lineNum, vi);
-  if (!ids || !ids.length) { delete slot[pos]; return; }
   const reading = variantsFor(lineNum)[vi];
+  if (!ids || !ids.length) {
+    const was = slot[pos];
+    const had = was && (Array.isArray(was) ? was.length : (Array.isArray(was.ids) && was.ids.length));
+    if (opts && opts.none && (had || lemmaClearedAt(lineNum, vi, pos))) {
+      const w = reading ? positionWords(reading.text || '')[pos] : null;
+      slot[pos] = { ids: [], by: 'hand', none: true };
+      if (w && w.text) slot[pos].word = w.text;
+    } else {
+      delete slot[pos];
+    }
+    return;
+  }
   const t = reading ? positionWords(reading.text || '')[pos] : null;
   slot[pos] = { ids: ids.slice(), by: by === 'auto' ? 'auto' : 'hand' };
   if (t && t.text) slot[pos].word = t.text;
@@ -14179,8 +14250,8 @@ document.addEventListener('click', (e) => {
     lemmaOk[sec][vi][pos] = item.dataset.sig;
     done('kept as it is');
   } else if (btn.classList.contains('lem-check-drop')) {
-    const slot = (lemmaChoices[sec] || {})[vi];
-    if (slot) delete slot[pos];
+    // Taken off on purpose, so eBL's copy goes with it on the next send.
+    setLemmasAt(sec, vi, pos, [], 'hand', { none: true });
     done('removed');
   } else {
     const line = lemmaChoices[sec];
@@ -14615,6 +14686,7 @@ function lemmaCount() {
   for (const line of Object.values(lemmaChoices)) {
     for (const variant of Object.values(line || {})) {
       for (const held of Object.values(variant || {})) {
+        if (!held || !(Array.isArray(held) ? held.length : (Array.isArray(held.ids) && held.ids.length))) continue;
         const by = Array.isArray(held) ? 'hand' : (held && held.by === 'auto' ? 'auto' : 'hand');
         if (by === 'auto') auto++; else hand++;
       }
@@ -15079,8 +15151,14 @@ async function buildLemmatizationPayload(chapter, opts) {
           }
           return { value: t.value, uniqueLemma: ids.slice() };
         }
-        // Nothing chosen here, so whatever eBL holds stays.
         const held = (t.uniqueLemma || []);
+        // Taken off here on purpose: cleared on eBL too.
+        if (aligned && held.length && lemmaClearedAt(sec, vi, i)) {
+          touched = true;
+          summary.cleared = (summary.cleared || 0) + 1;
+          return { value: t.value };
+        }
+        // Nothing chosen here, so whatever eBL holds stays.
         if (held.length) { summary.kept++; return { value: t.value, uniqueLemma: held.slice() }; }
         return { value: t.value };
       });
@@ -15389,7 +15467,7 @@ async function openLemmaDropdown(el) {
       const id = box.dataset.id;
       if (box.checked && id && ids.indexOf(id) < 0) ids.push(id);
     }
-    setLemmasAt(lineNum, vi, pos, chosen.length ? ids : [], 'hand');
+    setLemmasAt(lineNum, vi, pos, chosen.length ? ids : [], 'hand', { none: !chosen.length });
     if (chosen.length) lemmaChoiceHint(word, ids);
     // Recorded for the project, the reading answers this word everywhere it is
     // written, on lines not yet looked at as well as this one.
@@ -17165,8 +17243,23 @@ if (composeAllBtn) composeAllBtn.addEventListener('click', composeAll);
 //
 // A rejected POST changes nothing on eBL, so the only irreversible step is a
 // successful one, which is why the confirm names what it is about to do.
+// The omen's own export icon. One send at a time here too: a section sent
+// while the dialog's send runs would read the chapter at a revision the other
+// is about to move.
 async function exportOmen(lineNum) {
   if (!Number.isFinite(lineNum)) return;
+  if (exportRunning) {
+    showComposeReport('§' + lineNum + ' — not sent', [
+      outcomeBanner('notsent', '§' + lineNum, 'Another send is still running.'),
+      noteBlock('Send this again when it has finished: the line in the header says when.', 'warn'),
+    ]);
+    return;
+  }
+  exportRunning = 'omen';
+  try { return await exportOmenNow(lineNum); } finally { exportRunning = false; }
+}
+
+async function exportOmenNow(lineNum) {
   const label = '§' + lineNum;
   const target = (projectConfig && projectConfig.ebl && projectConfig.ebl.target) || null;
   if (!target) {
@@ -18351,8 +18444,18 @@ async function backupChapter(ed, positions, stamp, say) {
 }
 
 async function runExport() {
+  if (exportRunning) {
+    alert('A send is already running. Wait for it to finish (the line in the header says when).');
+    return;
+  }
+  exportRunning = true;
   const target = projectConfig.ebl.target;
   const atfText = exportArtifactAtf;
+
+  // A send runs on its own: the dialog steps aside, the header line follows
+  // it, and a click on that line brings the dialog back with its steps and
+  // result. Validating only is quick and is read in the dialog, so it stays.
+  if (selectedExportMode() !== 'validate') closeExportModal();
 
   exportGoBtn.disabled = true;
   exportCancelBtn.textContent = 'Close';
@@ -19024,6 +19127,9 @@ async function runExport() {
     } else {
       exportResultEl.textContent = err.message || String(err);
     }
+    // A failure eBL did not explain in an overlay of its own is explained in
+    // the dialog, so the dialog comes back for it.
+    if (!(err instanceof EblClient.EblError)) exportModal.classList.remove('hidden');
 
     // A replace that got past the delete leaves the chapter empty. Say so
     // rather than letting the user discover it on eBL.
@@ -19040,8 +19146,19 @@ async function runExport() {
     exportStatus(exportFailed ? 'Export — not completed' : 'Export finished',
       exportFailed ? 'error' : 'done');
     exportGoBtn.disabled = false;
+    exportRunning = false;
   }
 }
+
+// The header line of a send opens the dialog as it stands: the steps of the
+// send running, or the result of the one that ended.
+(() => {
+  const el = document.getElementById('export-status');
+  if (!el) return;
+  el.title = 'Show the export';
+  el.style.cursor = 'pointer';
+  el.addEventListener('click', () => exportModal.classList.remove('hidden'));
+})();
 
 // ---- Wire buttons ----
 
@@ -19066,6 +19183,226 @@ document.addEventListener('click', closeExportMenu);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeExportMenu(); });
 if (exportTxtItem) exportTxtItem.addEventListener('click', () => { closeExportMenu(); exportScore(); });
 if (exportEblItem) exportEblItem.addEventListener('click', () => { closeExportMenu(); openExportModal(); });
+const exportCheckItem = document.getElementById('export-check-item');
+if (exportCheckItem) exportCheckItem.addEventListener('click', () => { closeExportMenu(); checkEblHolds(); });
+
+// ---- Does eBL hold what is here? -------------------------------------------
+//
+// A send reports what eBL answered, and eBL's answers are not always there to
+// report: a dropped connection says nothing about what was written. This does
+// not ask eBL anything about a send. It reads the chapter as eBL holds it now
+// and compares every section with what a send from here would put there — the
+// line (reading, witnesses, labels, numbers, translation, notes), the
+// omissions, the alignment and the confirmed lemmas — with the same builders
+// and comparisons the send itself uses. Only reads; changes nothing, not even
+// the send marks.
+async function checkEblHolds() {
+  const target = projectConfig && projectConfig.ebl && projectConfig.ebl.target;
+  if (!target) { alert('This project has no eBL chapter set (Settings → eBL).'); return; }
+
+  // Which sections: all, or a range. Left empty, a bound is the first or the
+  // last section.
+  const allHere = allProjectSections().map(String);
+  let fromS = '', toS = '';
+  const go = await askOverlay('Check eBL', [
+    noteBlock('Reads the chapter on eBL and compares each section with what a send from here would put there. Only reads; nothing is sent or changed.'),
+    '<div class="ebl-check-range">'
+      + '<label>From § <input type="text" id="ebl-check-from" size="5" placeholder="' + escapeHtml(allHere[0] || '') + '"></label> '
+      + '<label>to § <input type="text" id="ebl-check-to" size="5" placeholder="' + escapeHtml(allHere[allHere.length - 1] || '') + '"></label>'
+      + '<span class="ebl-check-range-hint"> Empty: all ' + allHere.length + ' sections.</span></div>',
+  ], 'Check', false, () => {
+    const f = document.getElementById('ebl-check-from'), t = document.getElementById('ebl-check-to');
+    const read = () => { fromS = f.value.trim().replace(/^§\s*/, ''); toS = t.value.trim().replace(/^§\s*/, ''); };
+    f.addEventListener('input', read); t.addEventListener('input', read);
+    const enter = (e) => { if (e.key === 'Enter') { read(); document.getElementById('ask-yes').click(); } };
+    f.addEventListener('keydown', enter); t.addEventListener('keydown', enter);
+    f.focus();
+  });
+  if (!go) return;
+  const lo = fromS === '' ? -Infinity : parseFloat(fromS);
+  const hi = toS === '' ? Infinity : parseFloat(toS);
+  if (Number.isNaN(lo) || Number.isNaN(hi) || lo > hi) {
+    alert('The range is not a pair of section numbers in order: ' + (fromS || '…') + ' to ' + (toS || '…') + '.');
+    return;
+  }
+  const inRange = (n) => { const x = parseFloat(n); return Number.isFinite(x) ? (x >= lo && x <= hi) : (lo === -Infinity && hi === Infinity); };
+  const whole = lo === -Infinity && hi === Infinity;
+  const rangeLabel = whole ? 'all sections' : '§' + (fromS || allHere[0]) + '–§' + (toS || allHere[allHere.length - 1]);
+
+  const say = (m) => setStatus('syncing', 'Checking eBL: ' + m);
+  const out = { missing: [], extra: [], dup: [], line: [], omissions: [], alignment: [], lemmas: [], errors: [] };
+  let ed;
+  try {
+    say('reading the chapter…');
+    try { await Lemmatizer.load(); } catch (_) { /* lemmas then compare as they are held */ }
+    try { await ensureAtfConverter(); } catch (_) { /* the builders say so if they need it */ }
+    ed = await openChapterEdit(target);
+  } catch (err) {
+    setStatus('connected', 'Ready');
+    showComposeReport('Check eBL — the chapter could not be read', [
+      outcomeBanner('none', '', 'Nothing was compared.'),
+      rawBlock((err && err.message) || String(err)),
+    ], 'ebl-check');
+    return;
+  }
+  const onEblAll = ed.outline.lines.map((l) => String(l.number).trim());
+  const onEbl = onEblAll.filter(inRange);
+  const local = allHere.filter(inRange);
+  out.missing = local.filter((n) => onEblAll.indexOf(n) < 0);
+  out.extra = onEbl.filter((n) => allHere.indexOf(n) < 0);
+  out.dup = onEbl.filter((n, i) => onEbl.indexOf(n) !== i);
+  const both = local.filter((n) => onEbl.indexOf(n) >= 0);
+  const { scoreLines } = buildScore();
+  const clip = (s) => { const t = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return t.length > 160 ? t.slice(0, 157) + '…' : t; };
+  const flat = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+
+  // The lines, thirty at a time.
+  for (let k = 0; k < both.length; k += 30) {
+    const part = both.slice(k, k + 30);
+    say('lines §' + part[0] + '–§' + part[part.length - 1] + '…');
+    let ctx;
+    try { ctx = await lineExportContext(target, part, ed); }
+    catch (err) { out.errors.push('§' + part[0] + '–§' + part[part.length - 1] + ': ' + ((err && err.message) || err)); continue; }
+    for (const n of part) {
+      try {
+        const { built, index } = buildLineForExport(Number(n), ctx, scoreLines);
+        const held = ctx.existing.get(index);
+        if (!sameLineOnEbl(held, built.line, true)) {
+          const why = [];
+          const hv = (held && held.variants) || [], bv = built.line.variants || [];
+          if (hv.length !== bv.length) why.push(hv.length + ' reading(s) on eBL, ' + bv.length + ' here');
+          bv.forEach((v, i) => {
+            const h = hv[i] || {};
+            const tag = bv.length > 1 ? 'reading ' + variantLetterOf(i) + ': ' : '';
+            const hr = flat(h.reconstruction), br = flat(v.reconstruction);
+            if (hr !== br) {
+              const [hText, ...hNote] = hr.split('#note:');
+              const [bText, ...bNote] = br.split('#note:');
+              if (flat(hText) !== flat(bText)) why.push(tag + 'eBL has «' + clip(hText) + '», here «' + clip(bText) + '»');
+              if (flat(hNote.join('#note:')) !== flat(bNote.join('#note:'))) {
+                why.push(tag + 'note: eBL «' + (clip(hNote.join('')) || 'none') + '», here «' + (clip(bNote.join('')) || 'none') + '»');
+              }
+            }
+            const row = (m) => m.manuscriptId + '|' + flat(m.number) + '|' + flat(m.atf);
+            const hm = (h.manuscripts || []).map(row), bm = (v.manuscripts || []).map(row);
+            const name = (id) => { const m = (ed.outline.manuscripts || []).find((x) => x.id === id); return m ? (m.museumNumber || m.siglumDisambiguator || ('#' + id)) : '#' + id; };
+            for (const x of bm) if (hm.indexOf(x) < 0) { const [id, num] = x.split('|'); why.push(tag + name(Number(id)) + ' ' + num + ': here, not as on eBL'); }
+            for (const x of hm) if (bm.indexOf(x) < 0) { const [id, num] = x.split('|'); why.push(tag + name(Number(id)) + ' ' + num + ': on eBL, not as here'); }
+          });
+          if (flat(held && held.translation) !== flat(built.line.translation)) why.push('translation');
+          if (!why.length) why.push('labels, rulings, flags or old line numbers');
+          out.line.push({ n, why });
+        } else if (!sameLineOnEbl(held, built.line, false)) {
+          out.omissions.push({ n, why: ['which words a witness omits'] });
+        }
+      } catch (err) { out.errors.push('§' + n + ': ' + ((err && err.message) || err)); }
+    }
+  }
+
+  // Alignment and lemmas, forty at a time.
+  for (let k = 0; k < both.length; k += 40) {
+    const part = both.slice(k, k + 40);
+    say('alignment and lemmas §' + part[0] + '–§' + part[part.length - 1] + '…');
+    try {
+      const slice = await chapterSlice(ed, part);
+      const al = await buildAlignmentPayload(slice);
+      for (const i of changedLines(slice, al.payload, heldAlignment)) out.alignment.push({ n: slice.lines[i].number, why: ['the boxes'] });
+      const lm = await buildLemmatizationPayload(slice, { includeSuggested: false });
+      for (const i of changedLines(slice, lm.payload, heldLemmas)) {
+        const L = slice.lines[i], P = lm.payload[i], H = heldLemmas(L);
+        const words = [];
+        let witnessWords = 0;
+        P.forEach((v, vi) => {
+          (v.reconstruction || []).forEach((tok, ti) => {
+            const h = ((H[vi] || {}).reconstruction || [])[ti] || {};
+            const a = (tok.uniqueLemma || []).join(' + '), b = (h.uniqueLemma || []).join(' + ');
+            if (a !== b) words.push((P.length > 1 ? variantLetterOf(vi) + ' ' : '') + tok.value + ': eBL ' + (b || '—') + ', here ' + (a || '—'));
+          });
+          (v.manuscripts || []).forEach((m, mi) => m.forEach((tok, ti) => {
+            const h = ((((H[vi] || {}).manuscripts || [])[mi]) || [])[ti] || {};
+            if ((tok.uniqueLemma || []).join('+') !== (h.uniqueLemma || []).join('+')) witnessWords++;
+          }));
+        });
+        if (witnessWords) words.push(witnessWords + ' witness word(s)');
+        out.lemmas.push({ n: L.number, why: words });
+      }
+    } catch (err) { out.errors.push('alignment and lemmas §' + part[0] + '–§' + part[part.length - 1] + ': ' + ((err && err.message) || err)); }
+  }
+  setStatus('connected', 'Ready');
+
+  // One row per section, everything that differs in it.
+  const bySec = new Map();
+  const add = (kind, list) => { for (const it of list) { const key = String(it.n); if (!bySec.has(key)) bySec.set(key, []); bySec.get(key).push({ kind, why: it.why }); } };
+  add('line', out.line); add('omissions', out.omissions); add('alignment', out.alignment); add('lemmas', out.lemmas);
+  const secs = [...bySec.keys()].sort((a, b) => parseFloat(a) - parseFloat(b));
+  const markWord = { sent: 'marked sent', changed: 'marked changed', never: 'never sent' };
+
+  // What the marks say against what eBL holds: green but different is the
+  // case a lost answer leaves behind; amber but identical is harmless.
+  const greenButDiffers = secs.filter((n) => sentState(Number(n)) === 'sent');
+  const amberButSame = both.filter((n) => !bySec.has(n) && sentState(Number(n)) === 'changed');
+
+  const clean = !secs.length && !out.missing.length && !out.extra.length && !out.dup.length && !out.errors.length;
+  const blocks = [];
+  blocks.push('<div class="report-outcome ' + (clean ? 'is-changed' : 'is-kept') + '"><strong>'
+    + escapeHtml(clean ? 'eBL holds everything that is here'
+      : (secs.length + ' section' + (secs.length === 1 ? '' : 's') + ' differ'
+        + (out.missing.length ? ', ' + out.missing.length + ' not on eBL' : '')
+        + (out.extra.length ? ', ' + out.extra.length + ' only on eBL' : '')
+        + (out.dup.length ? ', ' + out.dup.length + ' twice on eBL' : '')))
+    + '</strong><span>' + escapeHtml((whole ? '' : rangeLabel + ': ') + both.length + ' of ' + local.length + ' sections compared at eBL revision '
+      + String(ed.revision || '').slice(0, 8) + ': line, notes, translation, omissions, alignment, confirmed lemmas.') + '</span></div>');
+  if (out.errors.length) {
+    blocks.push(noteBlock('Not everything could be compared — usually because the chapter changed while it was being read (a send running). Run the check again when it is done.', 'bad'));
+    blocks.push(rawBlock(out.errors.join(String.fromCharCode(10))));
+  }
+  if (greenButDiffers.length) {
+    blocks.push(noteBlock('Marked as sent here, but eBL holds something else: §' + greenButDiffers.join(', §')
+      + '. A send that did not finish, or a change made on eBL itself.', 'warn'));
+  }
+  if (out.missing.length) blocks.push(noteBlock('Not on eBL: §' + out.missing.join(', §') + '.', 'bad'));
+  if (out.extra.length) blocks.push(noteBlock('On eBL but not here: §' + out.extra.join(', §') + '.', 'warn'));
+  if (out.dup.length) blocks.push(noteBlock('On eBL twice: §' + [...new Set(out.dup)].join(', §') + '.', 'bad'));
+  if (secs.length) {
+    let t = '<table class="ebl-check"><thead><tr><th>§</th><th>Here</th><th>What differs from eBL</th></tr></thead><tbody>';
+    for (const n of secs) {
+      const st = sentState(Number(n));
+      t += '<tr><td><a href="#" class="ix-go" data-line="' + escapeHtml(n) + '" data-vi="0">§' + escapeHtml(n) + '</a></td>'
+        + '<td class="ebl-check-mark is-' + st + '">' + escapeHtml(markWord[st] || st) + '</td><td>';
+      for (const d of bySec.get(n)) {
+        t += '<div><strong>' + escapeHtml(d.kind) + '</strong>'
+          + (d.why && d.why.length ? ' — ' + d.why.map(escapeHtml).join('; ') : '') + '</div>';
+      }
+      t += '</td></tr>';
+    }
+    blocks.push(t + '</tbody></table>');
+  }
+  if (amberButSame.length) {
+    blocks.push(noteBlock('Marked as changed here, but eBL already holds them as they are: §'
+      + amberButSame.join(', §') + '. Nothing to send for these.', ''));
+  }
+  const title = 'Check eBL, ' + rangeLabel + ' — ' + (clean ? 'all sent'
+    : (secs.length + out.missing.length + out.extra.length) + ' to look at');
+  showComposeReport(title, blocks, 'ebl-check');
+
+  // Filed in the reports log under a kind of its own. A clean check is filed
+  // done; one that found something stays open until a later check of the
+  // whole chapter supersedes it, or it is ticked.
+  if (whole) supersedeExportIssues('check', null);
+  addExportIssue({
+    sec: null, part: 'check', kind: 'audit', title,
+    notes: secs.map((n) => '§' + n + ': ' + bySec.get(n).map((d) => d.kind).join(', '))
+      .concat(out.missing.length ? ['not on eBL: §' + out.missing.join(', §')] : [])
+      .concat(out.extra.length ? ['only on eBL: §' + out.extra.join(', §')] : [])
+      .concat(out.dup.length ? ['twice on eBL: §' + [...new Set(out.dup)].join(', §')] : [])
+      .concat(out.errors.length ? ['not compared: ' + out.errors.length + ' part(s); run it again'] : []),
+    report: blocks.join(''),
+    done: clean, how: clean ? 'eBL held everything' : undefined,
+  });
+  updateReportsBadge();
+  markUnsaved();
+  scheduleScoreDataSave();
+}
 
 // ---- Local ATF validation via the server.js → Python sidecar ----
 
