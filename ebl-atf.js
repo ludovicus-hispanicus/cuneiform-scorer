@@ -279,7 +279,8 @@
           //   paratext_line:   _NEWLINE _WHITE_SPACE? paratext
           //   paratext:        note_line | dollar_line
           // so an indented $-line here is valid and survives the round trip.
-          for (const x of directivesFor(scoreLines[n], w.siglum, vi)) {
+          for (const x of directivesFor(scoreLines[n], w.siglum, vi)
+            .filter((d) => directiveOwner(d, scoreLines[n], vi) === w)) {
             const directive = x.content || ((x.rulingType || 'single') + ' ruling');
             lineMap.push({
               row: lines.length,
@@ -457,6 +458,34 @@
     top: 't.e.',
   };
 
+  // The witness line a ruling or $-comment of a section belongs under: the
+  // one it names, if it names one ("§92 4' $ single ruling"); else the last
+  // line of the same tablet and reading before it in the file; else, with no
+  // file positions to go by, the tablet's last line in the section. One line,
+  // never all of them: eBL keeps paratext per manuscript line.
+  function directiveOwner(d, entries, vi) {
+    const lines = (entries || []).filter((e) => e.type === 'line'
+      && e.siglum === d.siglum && (e.variant || 0) === vi);
+    if (!lines.length) return null;
+    if (d.sourceLine) {
+      const same = (e) => String(e.sourceLine) === String(d.sourceLine);
+      const named = lines.find((e) => same(e) && (!d.surface || !e.surface || e.surface === d.surface))
+        || lines.find(same);
+      if (named) return named;
+    }
+    if (d.fileRow != null && lines.every((e) => e.fileRow != null)) {
+      let before = null;
+      for (const e of lines) {
+        if (e.fileRow < d.fileRow && (!before || e.fileRow > before.fileRow)) before = e;
+      }
+      // A ruling above the tablet's first line in the section has no line of
+      // the section to follow; the nearest is that first line.
+      if (before) return before;
+      return lines.reduce((a, b) => (b.fileRow < a.fileRow ? b : a));
+    }
+    return lines[lines.length - 1];
+  }
+
   function prefixed(text, prefix, re) {
     const t = normalizeTranslation(text);
     if (!t) return null;
@@ -549,8 +578,13 @@
           const witnessNote = prefixed(n, NOTE_PREFIX, /^#note:/);
           if (witnessNote) atfRows.push(witnessNote);
         }
+        // A ruling or a $-comment goes under the line it follows, and only
+        // that one. Every line of the tablet took every ruling of the section
+        // before, so 56 A §92 showed a ruling under each of K.8900's four lines
+        // where the tablet has one, after the last.
         for (const d of entries) {
           if (d.type === 'line' || d.siglum !== w.siglum || (d.variant || 0) !== vi) continue;
+          if (directiveOwner(d, entries, vi) !== w) continue;
           atfRows.push('$ ' + (d.content || ((d.rulingType || 'single') + ' ruling')));
         }
 
@@ -637,5 +671,6 @@
     setWitnessVariant,
     setDirectiveVariant,
     buildEblSiglumMap,
+    directiveOwner,
   };
 })();

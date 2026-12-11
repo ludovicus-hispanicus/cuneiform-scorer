@@ -2019,8 +2019,14 @@ function parseManuscript(siglum, text) {
   const entries = [];
   let currentSurface = '';
   let lastEntry = null;
+  // Where each entry stands in the file. The score sorts a tablet's rulings
+  // after all its lines, so without this a ruling under one line of a
+  // section cannot be told from one under another (ebl-atf.js reads it).
+  let row = 0;
+  const pushEntry = (e) => { e.fileRow = row; entries.push(e); };
 
   for (let i = 0; i < lines.length; i++) {
+    row = i;
     const line = lines[i];
     const trimmed = line.trim();
 
@@ -2041,7 +2047,7 @@ function parseManuscript(siglum, text) {
     if (assignedDollar) {
       const directive = assignedDollar[4].trim();
       const isRuling = /ruling/i.test(directive);
-      entries.push({
+      pushEntry({
         siglum,
         type: isRuling ? 'ruling' : 'comment',
         targetLine: parseInt(assignedDollar[1], 10),
@@ -2058,7 +2064,7 @@ function parseManuscript(siglum, text) {
 
     // Check for ruling markers: $ single ruling, $ double ruling, etc.
     if (/^\$\s*(single|double|triple)?\s*ruling/i.test(trimmed)) {
-      entries.push({
+      pushEntry({
         siglum,
         type: 'ruling',
         rulingType: trimmed.match(/single|double|triple/i)?.[0]?.toLowerCase() || 'single',
@@ -2069,7 +2075,7 @@ function parseManuscript(siglum, text) {
 
     // Check for tablet feature comments: $ rest of tablet blank, etc.
     if (/^\$\s+/.test(trimmed) && !/ruling/i.test(trimmed)) {
-      entries.push({
+      pushEntry({
         siglum,
         type: 'comment',
         content: trimmed.substring(1).trim(),
@@ -2138,7 +2144,7 @@ function parseManuscript(siglum, text) {
         continuation: [],
         notes: []
       };
-      entries.push(entry);
+      pushEntry(entry);
       lastEntry = entry;
       continue;
     }
@@ -2170,7 +2176,7 @@ function parseManuscript(siglum, text) {
         continuation: [],
         notes: []
       };
-      entries.push(entry);
+      pushEntry(entry);
       lastEntry = entry;
     }
   }
@@ -13508,7 +13514,19 @@ async function alignmentPreview(lineNum) {
 // all ninety marks turned amber at once. A suggestion nobody has confirmed is
 // not sent to eBL either, so it has no business deciding whether a section
 // still matches what was sent.
-const SENT_FINGERPRINT_VERSION = 4;
+const SENT_FINGERPRINT_VERSION = 5;
+
+// Whether the line a ruling or $-comment of this section goes under changed
+// with version 5. Before 10 Dec 2026 a directive went to eBL under every line
+// its tablet has in the section (A §92: a ruling after each of r 1-4); since,
+// under the one line it follows. Only a tablet with two or more lines in the
+// section and a directive was sent differently, so only its marks must not be
+// carried forward as sent.
+function rulingPlacementMoved(lineNum, scoreLines) {
+  const here = (scoreLines || buildScore().scoreLines)[lineNum] || [];
+  return here.some((d) => d.type !== 'line' && here.filter((e) => e.type === 'line'
+    && e.siglum === d.siglum && (e.variant || 0) === (d.variant || 0)).length > 1);
+}
 
 function sectionContent(lineNum, version) {
   const v = version || SENT_FINGERPRINT_VERSION;
@@ -13525,6 +13543,11 @@ function sectionContent(lineNum, version) {
     // is a change — 56 A §85 had its ruling put back under §85 and stayed green.
     if (w.type !== 'line') {
       if (v >= 4) parts.push('D', w.siglum, String(w.variant || 0), w.type || '', w.content || '', w.rulingType || '');
+      // Version 5: and the line it goes under, which is where eBL gets it.
+      if (v >= 5 && window.EblAtf && EblAtf.directiveOwner) {
+        const owner = EblAtf.directiveOwner(w, scoreLines[lineNum], w.variant || 0);
+        parts.push('U', owner ? String(owner.sourceLine) : '');
+      }
       continue;
     }
     parts.push('W', w.siglum, String(w.sourceLine), w.content || '',
@@ -13676,6 +13699,7 @@ function migrateSentMarks() {
       if (rec.fingerprint === now) continue;
       for (let old = SENT_FINGERPRINT_VERSION - 1; old >= 1; old--) {
         if (rec.fingerprint === fingerprint(sectionContent(n, old))) {
+          if (old < 5 && rulingPlacementMoved(n)) break;   // sent differently: stays edited
           rec.fingerprint = now;
           repaired++;
           break;
@@ -13685,7 +13709,8 @@ function migrateSentMarks() {
     }
     const lineNum = Number(key);
     if (!Number.isFinite(lineNum)) { rec.v = SENT_FINGERPRINT_VERSION; continue; }
-    if (rec.fingerprint === fingerprint(sectionContent(lineNum, was))) {
+    if (rec.fingerprint === fingerprint(sectionContent(lineNum, was))
+        && !(was < 5 && rulingPlacementMoved(lineNum))) {
       rec.fingerprint = fingerprint(sectionContent(lineNum));
       restored++;
     } else {
@@ -13722,6 +13747,11 @@ function sentTitle(lineNum) {
   }
   const when = rec && rec.at ? new Date(rec.at).toLocaleString() : 'earlier';
   const what = (rec && rec.parts && rec.parts.length) ? rec.parts.join(', ') : 'line';
+  if (state === 'changed' && rec && rec.differs) {
+    return 'Sent to eBL (' + what + ') on ' + when + ', but Check eBL found eBL holding something else ('
+      + (rec.differs.what || []).join(', ') + ') on ' + new Date(rec.differs.at).toLocaleString()
+      + ' — send it again';
+  }
   return state === 'sent'
     ? 'Sent to eBL (' + what + ') on ' + when + ', and unchanged since'
     : 'Sent to eBL (' + what + ') on ' + when + ', and edited since — send it again';
@@ -15130,7 +15160,13 @@ async function buildLemmatizationPayload(chapter, opts) {
       // The reading. Positions count every reconstruction token, so the index
       // here is the index the editor sees in Positions mode.
       const byPos = {};
+      // Reading words given "no lemma" here on purpose. The tablet words
+      // aligned to one lose theirs too: they take their lemma from the reading
+      // word, and keeping eBL's old one left šuʾu on every witness of
+      // ŠU-BI-AŠ-AM₃ after the reading word itself was cleared (10 Dec, A §6).
+      const clearedPos = {};
       const reconstruction = (v.reconstructionTokens || []).map((t, i) => {
+        if (aligned && lemmaClearedAt(sec, vi, i)) clearedPos[i] = true;
         if (isBreak(t.value)) { summary.broken++; return { value: t.value }; }
         const chosenHere = aligned ? lemmaEntryAt(sec, vi, i) : null;
         if (chosenHere && chosenHere.by === 'auto') summary.suggested++;
@@ -15171,6 +15207,11 @@ async function buildLemmatizationPayload(chapter, opts) {
         const inherited = (at != null && byPos[at]) ? byPos[at] : null;
         if (inherited) { summary.inherited++; return { value: t.value, uniqueLemma: inherited.slice() }; }
         const held = (t.uniqueLemma || []);
+        if (held.length && at != null && clearedPos[at]) {
+          touched = true;
+          summary.cleared = (summary.cleared || 0) + 1;
+          return { value: t.value };
+        }
         const decided = clears[vi + '|' + m.manuscriptId + '|' + ti];
         if (held.length && decided && decided.do === 'clear' && decided.value === t.value) {
           summary.cleared = (summary.cleared || 0) + 1;
@@ -19342,6 +19383,24 @@ async function checkEblHolds() {
   const greenButDiffers = secs.filter((n) => sentState(Number(n)) === 'sent');
   const amberButSame = both.filter((n) => !bySec.has(n) && sentState(Number(n)) === 'changed');
 
+  // Green but different: the mark is wrong. Asked first, as anything that
+  // changes the project is; only a yes changes a mark, and only then is there
+  // anything unsaved (11 Dec 2026). The marks themselves are taken in the
+  // table as they were when eBL was read.
+  const stateBefore = {};
+  for (const n of secs) stateBefore[n] = sentState(Number(n));
+  let marked = false;
+  if (greenButDiffers.length) {
+    const many = greenButDiffers.length !== 1;
+    marked = await askOverlay('Mark ' + greenButDiffers.length + ' section' + (many ? 's' : '') + ' as changed?', [
+      noteBlock('Marked as sent here, but eBL holds something else: §' + greenButDiffers.join(', §')
+        + '. A send that did not finish, a change made on eBL itself, or a change in how the scorer'
+        + ' builds what it sends.', 'warn'),
+      noteBlock('Marked as changed, ' + (many ? 'they go' : 'it goes') + ' with the next send of what'
+        + ' changed. Cancel leaves the marks as they are; the report follows either way.', ''),
+    ], 'Mark as changed');
+  }
+
   const clean = !secs.length && !out.missing.length && !out.extra.length && !out.dup.length && !out.errors.length;
   const blocks = [];
   blocks.push('<div class="report-outcome ' + (clean ? 'is-changed' : 'is-kept') + '"><strong>'
@@ -19358,7 +19417,9 @@ async function checkEblHolds() {
   }
   if (greenButDiffers.length) {
     blocks.push(noteBlock('Marked as sent here, but eBL holds something else: §' + greenButDiffers.join(', §')
-      + '. A send that did not finish, or a change made on eBL itself.', 'warn'));
+      + '. A send that did not finish, a change made on eBL itself, or a change in how the scorer'
+      + ' builds what it sends. ' + (marked ? 'Now marked as changed, so the next send of what changed takes them.'
+        : 'Left marked as sent: send them by hand, or run the check again to mark them.'), 'warn'));
   }
   if (out.missing.length) blocks.push(noteBlock('Not on eBL: §' + out.missing.join(', §') + '.', 'bad'));
   if (out.extra.length) blocks.push(noteBlock('On eBL but not here: §' + out.extra.join(', §') + '.', 'warn'));
@@ -19366,7 +19427,7 @@ async function checkEblHolds() {
   if (secs.length) {
     let t = '<table class="ebl-check"><thead><tr><th>§</th><th>Here</th><th>What differs from eBL</th></tr></thead><tbody>';
     for (const n of secs) {
-      const st = sentState(Number(n));
+      const st = stateBefore[n];
       t += '<tr><td><a href="#" class="ix-go" data-line="' + escapeHtml(n) + '" data-vi="0">§' + escapeHtml(n) + '</a></td>'
         + '<td class="ebl-check-mark is-' + st + '">' + escapeHtml(markWord[st] || st) + '</td><td>';
       for (const d of bySec.get(n)) {
@@ -19383,6 +19444,20 @@ async function checkEblHolds() {
   }
   const title = 'Check eBL, ' + rangeLabel + ' — ' + (clean ? 'all sent'
     : (secs.length + out.missing.length + out.extra.length) + ' to look at');
+
+  // A fingerprint that matches no content reads as changed until the section
+  // is sent again, which writes a fresh mark (10 Dec 2026: the ruling
+  // sections, green because only the way a line is built had changed).
+  if (marked) for (const n of greenButDiffers) {
+    const prev = exportedSections[n] || {};
+    exportedSections[n] = Object.assign({}, prev, {
+      fingerprint: 'ebl-differs',
+      v: SENT_FINGERPRINT_VERSION,
+      differs: { at: new Date().toISOString(), what: bySec.get(n).map((d) => d.kind) },
+    });
+  }
+  if (marked) renderScoreInBackground();
+
   showComposeReport(title, blocks, 'ebl-check');
 
   // Filed in the reports log under a kind of its own. A clean check is filed
@@ -19400,7 +19475,8 @@ async function checkEblHolds() {
     done: clean, how: clean ? 'eBL held everything' : undefined,
   });
   updateReportsBadge();
-  markUnsaved();
+  // The report is kept by the save below on its own; it is not an edit.
+  if (marked) markUnsaved();
   scheduleScoreDataSave();
 }
 
