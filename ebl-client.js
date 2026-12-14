@@ -843,7 +843,7 @@
   // This is the check eBL actually enforces, and the one refusal that says
   // nothing useful when it comes back: "Duplicate sigla" followed by the whole
   // provenance record of one of them.
-  // One siglum per tablet across a series of chapters (EAE 56A, 56B, 56C…).
+  // One siglum per tablet across a series of chapters (EAE 56A, 56B…).
   //
   // eBL builds a siglum from provenance, period, type and a disambiguator, and
   // only the disambiguator is a choice — one made per chapter, which is how the
